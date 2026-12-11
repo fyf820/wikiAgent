@@ -389,6 +389,7 @@ async def observe_node(state: AgentState) -> AgentState:
             "doc_id": f"doc_{len(citations) + 1}",
             "snippet": latest_obs[:200],
             "source": "search_docs",
+            "verification_status": "pending",
         }
     )
 
@@ -470,13 +471,13 @@ async def verify_node(state: AgentState) -> AgentState:
                 if doc_id:
                     try:
                         await client.get_doc(doc_id=doc_id)
-                        verified.append(citation)
+                        verified.append({**citation, "verification_status": "verified"})
                     except Exception:
                         # Doc not found or unreachable — skip this citation
                         pass
                 else:
-                    # No doc_id to verify — include anyway
-                    verified.append(citation)
+                    # No doc_id to verify — include but mark as unverifiable
+                    verified.append({**citation, "verification_status": "unverifiable"})
     except Exception:
         # If the client itself fails, return whatever we have
         pass
@@ -535,10 +536,18 @@ def _llm_answer(
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
 
     obs_text = "\n".join(f"- {o[:300]}" for o in observations) if observations else "(none)"
-    cites_text = "\n".join(
+
+    truly_verified = [c for c in verified_citations if c.get("verification_status") == "verified"]
+    unverifiable = [c for c in verified_citations if c.get("verification_status") == "unverifiable"]
+
+    verified_text = "\n".join(
         f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]}"
-        for c in verified_citations
-    ) if verified_citations else "(none)"
+        for c in truly_verified
+    ) if truly_verified else "(none)"
+    unverified_text = "\n".join(
+        f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]} (unverifiable)"
+        for c in unverifiable
+    ) if unverifiable else "(none)"
 
     prompt = f"""You are a research assistant. Synthesize a final answer to the user's question using only the provided observations and verified citations.
 
@@ -548,13 +557,17 @@ Observations:
 {obs_text}
 
 Verified citations:
-{cites_text}
+{verified_text}
+
+Unverifiable citations (no doc_id, could not be confirmed):
+{unverified_text}
 
 Evidence quality score: {eval_score if eval_score is not None else 'N/A'}
 
 Instructions:
 - Answer the question directly using only the provided evidence.
-- Include inline citations referencing doc_ids (e.g., [doc_1]).
+- Include inline citations referencing doc_ids (e.g., [doc_1]) for verified citations only.
+- Do not cite unverifiable citations as confirmed sources.
 - If evidence is insufficient, say so honestly.
 - Do not fabricate citations or facts.
 
@@ -594,8 +607,15 @@ def _rule_based_answer(
         answer_parts.append(f"Synthesized from {len(observations)} observation(s).")
 
     if verified_citations:
-        citation_ids = [c.get("doc_id", "unknown") for c in verified_citations]
-        answer_parts.append(f"Verified sources: {', '.join(citation_ids)}.")
+        truly_verified = [c for c in verified_citations if c.get("verification_status") == "verified"]
+        unverifiable = [c for c in verified_citations if c.get("verification_status") == "unverifiable"]
+
+        if truly_verified:
+            citation_ids = [c.get("doc_id", "unknown") for c in truly_verified]
+            answer_parts.append(f"Verified sources: {', '.join(citation_ids)}.")
+        if unverifiable:
+            unverifiable_ids = [c.get("doc_id", "unknown") for c in unverifiable]
+            answer_parts.append(f"Unverifiable sources (no doc_id): {', '.join(unverifiable_ids)}.")
     else:
         answer_parts.append("No verified citations available.")
 
