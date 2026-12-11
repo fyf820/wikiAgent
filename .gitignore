@@ -9,6 +9,8 @@ venv/
 .venv312/
 env/
 ENV/
+*.egg-info/
+*.egg
 
 # Environment
 .env
