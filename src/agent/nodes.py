@@ -3,14 +3,22 @@
 Each node receives AgentState and returns an updated AgentState.
 
 Phase 2 implementation: core agent loop with MCP tool integration.
+Supports both rule-based (default) and LLM-based Think/Answer via USE_LLM env var.
 Guardrails (Phase 3) and observability (Phase 4) are called where marked.
 """
 
+import json
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 from .state import AgentState
 from .tools import WikiRagMCPClient
+
+
+def _use_llm() -> bool:
+    """Return True if LLM-based Think/Answer is enabled via USE_LLM env var."""
+    return os.getenv("USE_LLM", "false").lower() in ("true", "1", "yes")
 
 
 def _get_mcp_client() -> WikiRagMCPClient:
@@ -41,33 +49,157 @@ def _get_mcp_client() -> WikiRagMCPClient:
     )
 
 
-async def think_node(state: AgentState) -> AgentState:
-    """Think: LLM reads state, decides what to search next or whether to answer.
+# ---------------------------------------------------------------------------
+# LLM helpers (lazy imports so module imports without langchain packages)
+# ---------------------------------------------------------------------------
 
-    Phase 2 placeholder: uses rule-based logic instead of an LLM call.
-    In production, replace this block with an LLM invocation that:
-      1. Reads state.question, state.thoughts, state.observations
-      2. Decides the next search query or that the answer is ready
-      3. Sets state.is_complete = True when ready to answer
+def _llm_think(
+    question: str,
+    thoughts: List[str],
+    observations: List[str],
+    eval_score: Optional[float],
+    eval_baseline: float,
+    iteration: int,
+) -> Dict[str, Any]:
+    """Call an LLM to decide the next Think action.
 
-    Args:
-        state: Current agent state with question and previous observations.
-
-    Returns:
-        Updated state with a new thought appended and planned action set.
+    Returns a dict with keys:
+        - "thought": str — reasoning trace
+        - "is_complete": bool — whether to stop searching
+        - "planned_action": dict | None — {"tool": ..., "args": {...}} or None
     """
-    iteration = state.get("iteration", 0) + 1
-    question = state.get("question", "")
-    observations = state.get("observations", [])
-    eval_score = state.get("eval_score")
-    eval_baseline = state.get("eval_baseline", 0.60)
+    provider = os.getenv("LLM_PROVIDER", "ollama")
+    model = os.getenv("LLM_MODEL", "qwen2.5:7b")
+    temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
 
-    # Determine if we should stop searching
+    # Build the prompt
+    obs_summary = "\n".join(f"- {o[:200]}" for o in observations[-5:]) if observations else "(none yet)"
+    prompt = f"""You are a research agent running a Think → Act → Observe cycle.
+
+Question: {question}
+
+Previous thoughts:
+{chr(10).join(f"- {t}" for t in thoughts[-5:]) if thoughts else "(none)"}
+
+Previous observations:
+{obs_summary}
+
+Eval score: {eval_score if eval_score is not None else 'N/A'} (baseline: {eval_baseline})
+Iteration: {iteration}
+
+Decide what to do next:
+1. If you have enough evidence to answer the question, set is_complete=true and planned_action=null.
+2. If you need more information, set is_complete=false and provide a search query in planned_action.
+
+Respond with valid JSON only:
+{{
+  "thought": "your reasoning",
+  "is_complete": true/false,
+  "planned_action": {{"tool": "search_docs", "args": {{"query": "your search query", "top_k": 5}}}} or null
+}}"""
+
+    try:
+        if provider == "ollama":
+            result = _ollama_chat(model, prompt, temperature)
+        elif provider == "openai":
+            result = _openai_chat(model, prompt, temperature)
+        elif provider == "anthropic":
+            result = _anthropic_chat(model, prompt, temperature)
+        else:
+            raise ValueError(f"Unsupported LLM provider: {provider}")
+
+        parsed = json.loads(result)
+        return {
+            "thought": parsed.get("thought", "LLM decision"),
+            "is_complete": bool(parsed.get("is_complete", False)),
+            "planned_action": parsed.get("planned_action"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        # Fall back to rule-based on any LLM failure
+        return _rule_based_think(
+            question, thoughts, observations, eval_score, eval_baseline, iteration,
+            fallback_reason=str(exc),
+        )
+
+
+def _ollama_chat(model: str, prompt: str, temperature: float) -> str:
+    """Call Ollama chat API."""
+    import urllib.request
+
+    host = os.getenv("OLLAMA_HOST", "http://localhost:11434")
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{host}/api/chat",
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    return body.get("message", {}).get("content", "")
+
+
+def _openai_chat(model: str, prompt: str, temperature: float) -> str:
+    """Call OpenAI chat API."""
+    try:
+        from openai import OpenAI
+    except ImportError as exc:
+        raise ImportError("openai package not installed. pip install openai") from exc
+
+    api_key = os.getenv("LLM_API_KEY")
+    if not api_key:
+        raise ValueError("LLM_API_KEY not set for openai provider")
+
+    client = OpenAI(api_key=api_key)
+    resp = client.chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=temperature,
+    )
+    return resp.choices[0].message.content or ""
+
+
+def _anthropic_chat(model: str, prompt: str, temperature: float) -> str:
+    """Call Anthropic chat API."""
+    try:
+        import anthropic
+    except ImportError as exc:
+        raise ImportError("anthropic package not installed. pip install anthropic") from exc
+
+    api_key = os.getenv("LLM_API_KEY")
+    if not api_key:
+        raise ValueError("LLM_API_KEY not set for anthropic provider")
+
+    client = anthropic.Anthropic(api_key=api_key)
+    resp = client.messages.create(
+        model=model,
+        max_tokens=1000,
+        temperature=temperature,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return resp.content[0].text if resp.content else ""
+
+
+def _rule_based_think(
+    question: str,
+    thoughts: List[str],
+    observations: List[str],
+    eval_score: Optional[float],
+    eval_baseline: float,
+    iteration: int,
+    fallback_reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Rule-based Think decision (fallback when LLM is disabled or fails)."""
     is_complete = False
     planned_action: Optional[Dict[str, Any]] = None
 
     if not observations:
-        # First turn — always search
         thought = (
             f"Starting research on: {question}. "
             f"No observations yet; initiating first search."
@@ -77,43 +209,81 @@ async def think_node(state: AgentState) -> AgentState:
             "args": {"query": question, "top_k": 5},
         }
     elif eval_score is not None and eval_score >= eval_baseline:
-        # Evidence quality meets baseline — ready to answer
         thought = (
             f"Sufficient evidence gathered (eval_score={eval_score:.3f} >= "
             f"baseline={eval_baseline}). Ready to synthesize answer."
         )
         is_complete = True
     elif iteration >= 10:
-        # Iteration limit reached — force answer with best available evidence
         thought = (
             f"Iteration limit reached. Synthesizing best-available answer "
             f"for: {question}."
         )
         is_complete = True
     else:
-        # Evidence insufficient — re-formulate and search again
+        reason = f" (LLM fallback: {fallback_reason})" if fallback_reason else ""
         thought = (
             f"Evidence insufficient (eval_score={eval_score:.3f} < "
-            f"baseline={eval_baseline}). Re-formulating search for: {question}."
+            f"baseline={eval_baseline}). Re-formulating search for: {question}.{reason}"
         )
         planned_action = {
             "tool": "search_docs",
             "args": {"query": f"{question} additional context", "top_k": 5},
         }
 
-    new_thoughts = list(state.get("thoughts", []))
-    new_thoughts.append(thought)
+    return {
+        "thought": thought,
+        "is_complete": is_complete,
+        "planned_action": planned_action,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Nodes
+# ---------------------------------------------------------------------------
+
+async def think_node(state: AgentState) -> AgentState:
+    """Think: Decide what to search next or whether to answer.
+
+    Supports two modes controlled by USE_LLM env var:
+        - false (default): rule-based heuristic
+        - true: LLM call (provider from LLM_PROVIDER, model from LLM_MODEL)
+
+    Args:
+        state: Current agent state with question and previous observations.
+
+    Returns:
+        Updated state with a new thought appended and planned action set.
+    """
+    iteration = state.get("iteration", 0) + 1
+    question = state.get("question", "")
+    thoughts = state.get("thoughts", [])
+    observations = state.get("observations", [])
+    eval_score = state.get("eval_score")
+    eval_baseline = state.get("eval_baseline", 0.60)
+
+    if _use_llm():
+        decision = _llm_think(
+            question, thoughts, observations, eval_score, eval_baseline, iteration
+        )
+    else:
+        decision = _rule_based_think(
+            question, thoughts, observations, eval_score, eval_baseline, iteration
+        )
+
+    new_thoughts = list(thoughts)
+    new_thoughts.append(decision["thought"])
 
     new_actions = list(state.get("actions", []))
-    if planned_action:
-        new_actions.append(planned_action)
+    if decision.get("planned_action"):
+        new_actions.append(decision["planned_action"])
 
     return {
         **state,
         "thoughts": new_thoughts,
         "actions": new_actions,
         "iteration": iteration,
-        "is_complete": is_complete,
+        "is_complete": decision["is_complete"],
         "error": None,
     }
 
@@ -193,9 +363,6 @@ async def observe_node(state: AgentState) -> AgentState:
         - No citations → re-formulate (Think)
         - Evidence sufficient → Verify
 
-    Phase 2 placeholder: eval_score uses a heuristic. In production, replace
-    with an LLM judge or RAGAS-style metric.
-
     Args:
         state: Current agent state with raw tool observations.
 
@@ -216,9 +383,6 @@ async def observe_node(state: AgentState) -> AgentState:
     latest_obs = observations[-1]
 
     # --- Parse citations from observation (Phase 2 placeholder) ---
-    # In production, parse the structured MCP result to extract doc_ids,
-    # chunk text, scores, and provenance. Here we create a placeholder
-    # citation entry from the raw observation.
     new_citations = list(citations)
     new_citations.append(
         {
@@ -266,7 +430,7 @@ def _compute_eval_score(observation: str, question: str) -> float:
         return 0.0
 
     # Simple heuristic: score based on observation length and keyword overlap
-    question_words = set(state_question_words(question))
+    question_words = set(_question_words(question))
     obs_words = set(obs_lower.split())
     overlap = len(question_words & obs_words)
     keyword_score = min(overlap / max(len(question_words), 1), 1.0)
@@ -276,10 +440,8 @@ def _compute_eval_score(observation: str, question: str) -> float:
     return score
 
 
-def state_question_words(question: str) -> List[str]:
+def _question_words(question: str) -> List[str]:
     """Extract lowercase words from the question for keyword overlap scoring."""
-    import re
-
     return [w for w in re.split(r"\W+", question.lower()) if w]
 
 
@@ -328,9 +490,9 @@ async def verify_node(state: AgentState) -> AgentState:
 async def answer_node(state: AgentState) -> AgentState:
     """Answer: Synthesize final cited response, run output guardrails.
 
-    Combines state.observations and state.verified_citations into a final
-    answer. In production, this calls an LLM to generate the answer and
-    runs output guardrails (PII/secret leak detection, OWASP Top 10).
+    Supports two modes controlled by USE_LLM env var:
+        - false (default): rule-based string synthesis
+        - true: LLM call to generate the final answer
 
     Args:
         state: Current agent state with verified observations/citations.
@@ -343,11 +505,86 @@ async def answer_node(state: AgentState) -> AgentState:
     verified_citations = state.get("verified_citations", [])
     eval_score = state.get("eval_score")
 
-    # --- Synthesize answer (Phase 2 placeholder) ---
-    # In production, replace with an LLM call that:
-    #   1. Reads observations and verified_citations
-    #   2. Generates a cited answer with inline references to doc_ids
-    #   3. Handles "insufficient evidence" cases gracefully
+    if _use_llm():
+        final_answer = _llm_answer(question, observations, verified_citations, eval_score)
+    else:
+        final_answer = _rule_based_answer(
+            question, observations, verified_citations, eval_score
+        )
+
+    # --- Output guardrails (Phase 3 — placeholder) ---
+    # In production, call validate_output() here to check for PII/secret
+    # leaks and OWASP Top 10 violations before returning.
+
+    return {
+        **state,
+        "final_answer": final_answer,
+        "is_complete": True,
+    }
+
+
+def _llm_answer(
+    question: str,
+    observations: List[str],
+    verified_citations: List[Dict[str, Any]],
+    eval_score: Optional[float],
+) -> str:
+    """Call an LLM to synthesize the final answer from observations and citations."""
+    provider = os.getenv("LLM_PROVIDER", "ollama")
+    model = os.getenv("LLM_MODEL", "qwen2.5:7b")
+    temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
+
+    obs_text = "\n".join(f"- {o[:300]}" for o in observations) if observations else "(none)"
+    cites_text = "\n".join(
+        f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]}"
+        for c in verified_citations
+    ) if verified_citations else "(none)"
+
+    prompt = f"""You are a research assistant. Synthesize a final answer to the user's question using only the provided observations and verified citations.
+
+Question: {question}
+
+Observations:
+{obs_text}
+
+Verified citations:
+{cites_text}
+
+Evidence quality score: {eval_score if eval_score is not None else 'N/A'}
+
+Instructions:
+- Answer the question directly using only the provided evidence.
+- Include inline citations referencing doc_ids (e.g., [doc_1]).
+- If evidence is insufficient, say so honestly.
+- Do not fabricate citations or facts.
+
+Answer:"""
+
+    try:
+        if provider == "ollama":
+            return _ollama_chat(model, prompt, temperature)
+        elif provider == "openai":
+            return _openai_chat(model, prompt, temperature)
+        elif provider == "anthropic":
+            return _anthropic_chat(model, prompt, temperature)
+        else:
+            raise ValueError(f"Unsupported LLM provider: {provider}")
+    except Exception as exc:  # noqa: BLE001
+        # Fall back to rule-based answer on any LLM failure
+        return _rule_based_answer(
+            question, observations, verified_citations, eval_score,
+            fallback_reason=str(exc),
+        )
+
+
+def _rule_based_answer(
+    question: str,
+    observations: List[str],
+    verified_citations: List[Dict[str, Any]],
+    eval_score: Optional[float],
+    fallback_reason: Optional[str] = None,
+) -> str:
+    """Rule-based answer synthesis (fallback when LLM is disabled or fails)."""
     answer_parts = [f"Research answer for: {question}"]
 
     if eval_score is not None:
@@ -362,16 +599,10 @@ async def answer_node(state: AgentState) -> AgentState:
     else:
         answer_parts.append("No verified citations available.")
 
-    # --- Output guardrails (Phase 3 — placeholder) ---
-    # In production, call validate_output() here to check for PII/secret
-    # leaks and OWASP Top 10 violations before returning.
-    final_answer = " ".join(answer_parts)
+    if fallback_reason:
+        answer_parts.append(f"(Note: LLM unavailable — {fallback_reason})")
 
-    return {
-        **state,
-        "final_answer": final_answer,
-        "is_complete": True,
-    }
+    return " ".join(answer_parts)
 
 
 def verify_trajectory(state: AgentState) -> bool:
