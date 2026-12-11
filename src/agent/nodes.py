@@ -630,7 +630,9 @@ def verify_trajectory(state: AgentState) -> bool:
 
     Checks:
         - iteration < MAX_ITERATIONS (prevents infinite loops)
-        - No consecutive circular calls (same tool + same args repeated)
+        - No consecutive circular calls (same tool + same args repeated back-to-back)
+        - No alternating cycles (tool1 → tool2 → tool1 → tool2...)
+        - No tool+args repeated 3+ times total
         - All tools are in the allowed set (search_docs, get_doc, list_collections)
 
     Args:
@@ -653,14 +655,31 @@ def verify_trajectory(state: AgentState) -> bool:
         if action.get("tool") not in allowed_tools:
             return False
 
-    # Check for circular calls (same tool + args repeated consecutively)
-    if len(actions) >= 2:
-        last = actions[-1]
-        second_last = actions[-2]
+    # Build (tool, args) signature list for cycle detection
+    call_signatures = [
+        (a.get("tool"), str(a.get("args", {})))
+        for a in actions
+    ]
+
+    # Check for consecutive circular calls (tool1 → tool1)
+    if len(call_signatures) >= 2:
+        if call_signatures[-1] == call_signatures[-2]:
+            return False
+
+    # Check for alternating cycles of length 2 (tool1 → tool2 → tool1 → tool2...)
+    if len(call_signatures) >= 4:
         if (
-            last.get("tool") == second_last.get("tool")
-            and last.get("args") == second_last.get("args")
+            call_signatures[-1] == call_signatures[-3]
+            and call_signatures[-2] == call_signatures[-4]
         ):
+            return False
+
+    # Check for any tool+args repeated 3+ times total
+    if len(call_signatures) >= 3:
+        from collections import Counter
+
+        call_counts = Counter(call_signatures)
+        if any(count >= 3 for count in call_counts.values()):
             return False
 
     return True
