@@ -329,6 +329,7 @@ Phase 6 (docs + resume bullet)
 - K8s + Helm deployment — V3 P10
 - Capstone "Applied AI Platform" combining all repos — V3 P11
 - **Human-in-the-loop: when RAG returns empty results OR when the eval score on retrieved evidence falls below a baseline threshold, pause the graph via LangGraph interrupt and ask the user for more information before continuing** — V3 P7 (recommended enhancement after Phase 2 MVP)
+- **Eval scoring upgrade: replace heuristic `_compute_eval_score` in `src/agent/nodes.py` with LLM judge or RAGAS-style metric (faithfulness, context precision, answer relevancy) for more accurate eval_baseline gating** — V3 P8 (optional enhancement after Phase 2 MVP)
 
 ---
 

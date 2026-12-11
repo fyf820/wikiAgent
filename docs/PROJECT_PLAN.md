@@ -209,3 +209,4 @@ Reuses (conceptually, not as code dependency):
 - TypeScript frontend (Next.js + Vercel AI SDK) — V3 P9
 - K8s + Helm deployment — V3 P10
 - Capstone "Applied AI Platform" combining all repos — V3 P11
+- **Eval scoring upgrade: replace heuristic `_compute_eval_score` with LLM judge or RAGAS-style metric (faithfulness, context precision, answer relevancy) for more accurate eval_baseline gating** — V3 P7 (optional enhancement after Phase 2 MVP)
