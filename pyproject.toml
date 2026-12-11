@@ -1,0 +1,31 @@
+[project]
+name = "wikiAgent"
+version = "0.1.0"
+description = "LangGraph-based Knowledge Base Research Agent with TAO cycle, MCP tool integration, guardrails, and observability"
+requires-python = ">=3.10"
+dependencies = [
+    "fastmcp",        # MCP client to talk to wikiRag server
+    "langgraph",      # multi-step agent orchestration
+    "langchain-core", # base types used by LangGraph
+    "pydantic",       # I/O schemas
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",             # testing
+    "pytest-asyncio",     # async test support
+    "pytest-cov",         # coverage reporting
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "unit: unit tests",
+    "integration: integration tests",
+    "guardrails: guardrail tests",
+]
