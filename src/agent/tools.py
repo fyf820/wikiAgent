@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastmcp import Client
+from fastmcp.client import StdioTransport, StreamableHttpTransport
 
 
 class CircuitBreaker:
@@ -88,13 +89,13 @@ class WikiRagMCPClient:
     def _build_client(self) -> Client:
         """Construct a FastMCP Client based on transport mode."""
         if self.transport == "stdio":
-            if not self.command:
-                raise ValueError("command is required for stdio transport")
-            return Client(command=self.command, args=self.args)
-        # streamable_http
-        if not self.url:
-            raise ValueError("url is required for streamable_http transport")
-        return Client(self.url)
+            transport = StdioTransport(
+                command=self.command,
+                args=self.args,
+            )
+        else:
+            transport = StreamableHttpTransport(url=self.url)
+        return Client(transport=transport)
 
     async def connect(self) -> None:
         """Open the FastMCP connection to wikiRag."""

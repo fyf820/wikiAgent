@@ -3,8 +3,12 @@
 Builds a StateGraph over AgentState with conditional edges for:
     think → act / answer
     act → observe
-    observe → think / answer / (human-in-the-loop interrupt)
+    observe → think / verify / answer
+    verify → answer
+    answer → END
 """
+
+import os
 
 from langgraph.graph import StateGraph, END
 
@@ -18,17 +22,53 @@ from .nodes import (
 )
 
 
+def route_think(state: AgentState) -> str:
+    """Decide whether to search more or proceed to answer.
+
+    Routes based on:
+        - state.is_complete: True when the Think node decides enough evidence
+          has been gathered.
+        - iteration count: forces Answer when MAX_ITERATIONS is reached.
+    """
+    if state.get("is_complete"):
+        return "answer"
+
+    max_iterations = int(os.getenv("MAX_ITERATIONS", "10"))
+    if state.get("iteration", 0) >= max_iterations:
+        return "answer"
+
+    return "act"
+
+
+def route_observe(state: AgentState) -> str:
+    """Decide next step after observing a tool result.
+
+    Routes based on:
+        - eval_score vs eval_baseline: below baseline → re-formulate (Think)
+        - No citations retrieved: no results → re-formulate (Think)
+        - Evidence sufficient: proceed to Verify
+    """
+    eval_score = state.get("eval_score")
+    eval_baseline = state.get("eval_baseline", 0.60)
+
+    if eval_score is not None and eval_score < eval_baseline:
+        return "think"
+
+    if not state.get("citations"):
+        return "think"
+
+    return "verify"
+
+
 def build_graph() -> StateGraph:
     """Assemble and compile the LangGraph TAO state machine.
 
+    Node execution order:
+        Think → Act → Observe → (Think | Verify | Answer)
+        Verify → Answer → END
+
     Returns:
         A compiled StateGraph ready to be invoked with an AgentState.
-
-    TODO: Add conditional edges:
-        - think_node → act_node (if more search needed) or answer_node (if ready)
-        - act_node → observe_node
-        - observe_node → think_node (re-formulate) / answer_node (answer) /
-          interrupt (ask user for more info)
     """
     builder = StateGraph(AgentState)
 
@@ -40,38 +80,34 @@ def build_graph() -> StateGraph:
 
     builder.set_entry_point("think")
 
-    # TODO: Define conditional edges between nodes above.
-    # Example skeleton:
-    # builder.add_conditional_edges(
-    #     "think",
-    #     route_think,
-    #     {"act": "act", "answer": "answer"},
-    # )
-    #
-    # builder.add_edge("act", "observe")
-    # builder.add_conditional_edges(
-    #     "observe",
-    #     route_observe,
-    #     {"think": "think", "verify": "verify", "interrupt": END},
-    # )
-    # builder.add_edge("verify", "answer")
-    # builder.add_edge("answer", END)
+    # Think → Act (search more) or Answer (ready to respond)
+    builder.add_conditional_edges(
+        "think",
+        route_think,
+        {
+            "act": "act",
+            "answer": "answer",
+        },
+    )
+
+    # Act → Observe (always)
+    builder.add_edge("act", "observe")
+
+    # Observe → Think (re-formulate) / Verify (evidence good) / Answer (give up)
+    builder.add_conditional_edges(
+        "observe",
+        route_observe,
+        {
+            "think": "think",
+            "verify": "verify",
+            "answer": "answer",
+        },
+    )
+
+    # Verify → Answer (always)
+    builder.add_edge("verify", "answer")
+
+    # Answer → END
+    builder.add_edge("answer", END)
 
     return builder.compile()
-
-
-def route_think(state: AgentState) -> str:
-    """Decide whether to search more or proceed to answer.
-
-    TODO: Implement routing logic based on state.is_complete and iteration count.
-    """
-    raise NotImplementedError
-
-
-def route_observe(state: AgentState) -> str:
-    """Decide next step after observing a tool result.
-
-    TODO: Implement branching on empty results, sub-baseline eval_score,
-    or human-in-the-loop interrupt.
-    """
-    raise NotImplementedError
