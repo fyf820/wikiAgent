@@ -19,6 +19,7 @@ from .nodes import (
     observe_node,
     answer_node,
     verify_node,
+    verify_trajectory,
 )
 
 
@@ -29,12 +30,17 @@ def route_think(state: AgentState) -> str:
         - state.is_complete: True when the Think node decides enough evidence
           has been gathered.
         - iteration count: forces Answer when MAX_ITERATIONS is reached.
+        - verify_trajectory: rejects circular calls, disallowed tools, etc.
     """
     if state.get("is_complete"):
         return "answer"
 
     max_iterations = int(os.getenv("MAX_ITERATIONS", "10"))
     if state.get("iteration", 0) >= max_iterations:
+        return "answer"
+
+    # Reject circular or disallowed tool-call trajectories
+    if not verify_trajectory(state):
         return "answer"
 
     return "act"
