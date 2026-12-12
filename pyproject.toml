@@ -33,8 +33,10 @@ build-backend = "setuptools.build_meta"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 markers = [
     "unit: unit tests",
     "integration: integration tests",
     "guardrails: guardrail tests",
+    "e2e: end-to-end tests",
 ]
