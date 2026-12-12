@@ -17,6 +17,14 @@ from .state import AgentState
 from .tools import WikiRagMCPClient
 from src.guardrails.input import validate_input, validate_input_detailed
 from src.guardrails.output import validate_output, validate_output_detailed
+from src.tracing import trace_node
+
+
+def _ensure_tracing() -> None:
+    """Initialize tracing on first use."""
+    from src.tracing import setup_tracing
+
+    setup_tracing()
 
 
 def _use_llm() -> bool:
@@ -245,6 +253,7 @@ def _rule_based_think(
 # Nodes
 # ---------------------------------------------------------------------------
 
+@trace_node("think")
 async def think_node(state: AgentState) -> AgentState:
     """Think: Decide what to search next or whether to answer.
 
@@ -314,6 +323,7 @@ async def think_node(state: AgentState) -> AgentState:
     }
 
 
+@trace_node("act")
 async def act_node(state: AgentState) -> AgentState:
     """Act: Call wikiRag MCP tool (search_docs, get_doc, list_collections).
 
@@ -380,6 +390,7 @@ async def act_node(state: AgentState) -> AgentState:
         }
 
 
+@trace_node("observe")
 async def observe_node(state: AgentState) -> AgentState:
     """Observe: Parse tool result, add to state, check completeness.
 
@@ -472,6 +483,7 @@ def _question_words(question: str) -> List[str]:
     return [w for w in re.split(r"\W+", question.lower()) if w]
 
 
+@trace_node("verify")
 async def verify_node(state: AgentState) -> AgentState:
     """Verify: Check that cited doc_ids exist in wikiRag before final answer.
 
@@ -514,6 +526,7 @@ async def verify_node(state: AgentState) -> AgentState:
     }
 
 
+@trace_node("answer")
 async def answer_node(state: AgentState) -> AgentState:
     """Answer: Synthesize final cited response, run output guardrails.
 
