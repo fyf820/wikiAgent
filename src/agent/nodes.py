@@ -2,9 +2,10 @@
 
 Each node receives AgentState and returns an updated AgentState.
 
-Phase 2 implementation: core agent loop with MCP tool integration.
-Supports both rule-based (default) and LLM-based Think/Answer via USE_LLM env var.
-Guardrails (Phase 3) and observability (Phase 4) are called where marked.
+Phase 3 implementation: core agent loop with MCP tool integration and
+guardrails. Guardrails are applied:
+    - Input validation before Think node (validate_input)
+    - Output validation before Answer node (validate_output)
 """
 
 import json
@@ -14,6 +15,8 @@ from typing import Any, Dict, List, Optional
 
 from .state import AgentState
 from .tools import WikiRagMCPClient
+from src.guardrails.input import validate_input, validate_input_detailed
+from src.guardrails.output import validate_output, validate_output_detailed
 
 
 def _use_llm() -> bool:
@@ -245,6 +248,9 @@ def _rule_based_think(
 async def think_node(state: AgentState) -> AgentState:
     """Think: Decide what to search next or whether to answer.
 
+    Phase 3: Input validation is applied before reasoning. If input fails
+    validation, the agent blocks and records the rejection reason.
+
     Supports two modes controlled by USE_LLM env var:
         - false (default): rule-based heuristic
         - true: LLM call (provider from LLM_PROVIDER, model from LLM_MODEL)
@@ -255,6 +261,24 @@ async def think_node(state: AgentState) -> AgentState:
     Returns:
         Updated state with a new thought appended and planned action set.
     """
+    # --- Phase 3: Input guardrail check ---
+    input_valid, input_reason = validate_input(state.get("question", ""))
+    guardrail_blocks = state.get("guardrail_blocks", 0)
+
+    if not input_valid:
+        # Block the turn: record rejection and mark complete so Answer node
+        # can surface the rejection to the user.
+        return {
+            **state,
+            "input_valid": False,
+            "input_reason": input_reason,
+            "output_valid": None,
+            "output_reason": None,
+            "guardrail_blocks": guardrail_blocks + 1,
+            "is_complete": True,
+            "error": input_reason,
+        }
+
     iteration = state.get("iteration", 0) + 1
     question = state.get("question", "")
     thoughts = state.get("thoughts", [])
@@ -280,6 +304,8 @@ async def think_node(state: AgentState) -> AgentState:
 
     return {
         **state,
+        "input_valid": True,
+        "input_reason": None,
         "thoughts": new_thoughts,
         "actions": new_actions,
         "iteration": iteration,
@@ -451,7 +477,7 @@ async def verify_node(state: AgentState) -> AgentState:
 
     Iterates over state.citations and calls get_doc for each doc_id to
     confirm the citation is valid. Valid citations are moved to
-    state.verified_citations.
+    state.verified_citations with verification_status set accordingly.
 
     Args:
         state: Current agent state with candidate citations.
@@ -491,6 +517,9 @@ async def verify_node(state: AgentState) -> AgentState:
 async def answer_node(state: AgentState) -> AgentState:
     """Answer: Synthesize final cited response, run output guardrails.
 
+    Phase 3: Output validation is applied before finalizing. If output
+    fails validation, the agent returns a sanitized message instead.
+
     Supports two modes controlled by USE_LLM env var:
         - false (default): rule-based string synthesis
         - true: LLM call to generate the final answer
@@ -506,6 +535,7 @@ async def answer_node(state: AgentState) -> AgentState:
     verified_citations = state.get("verified_citations", [])
     eval_score = state.get("eval_score")
 
+    # --- Synthesize answer ---
     if _use_llm():
         final_answer = _llm_answer(question, observations, verified_citations, eval_score)
     else:
@@ -513,13 +543,24 @@ async def answer_node(state: AgentState) -> AgentState:
             question, observations, verified_citations, eval_score
         )
 
-    # --- Output guardrails (Phase 3 — placeholder) ---
-    # In production, call validate_output() here to check for PII/secret
-    # leaks and OWASP Top 10 violations before returning.
+    # --- Phase 3: Output guardrail check ---
+    output_valid, output_reason = validate_output(final_answer)
+    guardrail_blocks = state.get("guardrail_blocks", 0)
+
+    if not output_valid:
+        # Replace the answer with a sanitized message
+        final_answer = (
+            "I'm unable to provide an answer to this question. "
+            "The response was blocked by output guardrails."
+        )
+        guardrail_blocks += 1
 
     return {
         **state,
         "final_answer": final_answer,
+        "output_valid": output_valid,
+        "output_reason": output_reason,
+        "guardrail_blocks": guardrail_blocks,
         "is_complete": True,
     }
 

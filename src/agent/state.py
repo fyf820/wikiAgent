@@ -1,7 +1,7 @@
 """Agent state schema for the LangGraph TAO cycle.
 
 This module defines the shared state dictionary that flows through the
-think → act → observe → answer nodes of the research agent.
+think → act → observe → verify → answer nodes of the research agent.
 """
 
 from typing import TypedDict, Optional, List
@@ -14,7 +14,7 @@ class AgentState(TypedDict):
         question: The original user research question.
         thoughts: Accumulated reasoning traces from the Think node.
         actions: Tool calls made by the Act node (tool name + arguments).
-        observations: Parsed tool results added by the Observe node.
+        observations: Parsed results from wikiRag MCP tool calls.
         citations: Raw citations retrieved from wikiRag chunks.
         final_answer: The synthesized answer (set by Answer node).
         iteration: Current turn counter (max MAX_ITERATIONS to prevent loops).
@@ -24,6 +24,13 @@ class AgentState(TypedDict):
         error: Last MCP or LLM error message.
         retry_count: Consecutive failure counter for circuit breaker.
         verified_citations: Citations that passed verification before answer.
+
+        # Guardrails fields (Phase 3)
+        input_valid: Whether the input question passed validation.
+        input_reason: Reason if input validation failed.
+        output_valid: Whether the final answer passed validation.
+        output_reason: Reason if output validation failed.
+        guardrail_blocks: Count of total guardrail blocks applied.
     """
 
     question: str
@@ -39,3 +46,8 @@ class AgentState(TypedDict):
     error: Optional[str]
     retry_count: int
     verified_citations: List[dict]
+    input_valid: bool
+    input_reason: Optional[str]
+    output_valid: Optional[bool]
+    output_reason: Optional[str]
+    guardrail_blocks: int
