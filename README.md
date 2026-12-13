@@ -1,103 +1,305 @@
 # wikiAgent
 
-LangGraph-based Knowledge Base Research Agent that orchestrates the `wikiRag`
-MCP server (`search_docs`, `get_doc`, `list_collections`) through a
-Thought → Action → Observation (TAO) cycle to produce cited, grounded answers
-to complex research questions.
+A LangGraph-based research agent that orchestrates the **wikiRag** MCP server
+(`search_docs`, `get_doc`, `list_collections`) through a
+**Thought → Action → Observation (TAO)** cycle to produce cited, grounded
+answers to research questions.
+
+- **wikiRag** (repo: `ragAgent`) — retrieval infrastructure: indexes documents,
+  runs hybrid (dense + BM25 + RRF) search, and exposes them over MCP.
+- **wikiAgent** (this repo) — application layer: decides what to search,
+  validates evidence, verifies citations, and writes the final answer.
 
 ## Project Status
 
 Implemented. The TAO cycle, guardrails, tracing, and MCP client are in place and
-covered by the test suite (`pytest -q` → 47 passed). The `chat_ollama.py` CLI
-runs the full think → act → observe → verify → answer loop against a live
-`wikiRag` MCP server and a local Ollama model.
+covered by the test suite (`pytest -q` → 47 passed). `chat_ollama.py` runs the
+full think → act → observe → verify → answer loop against a live wikiRag MCP
+server and a local Ollama model.
 
 ## Repository Structure
 
 ```text
 wikiAgent/
+├── chat_ollama.py          # Real CLI: Ollama + live wikiRag MCP server
+├── chat.py                 # Mock-only demo (no live server needed)
 ├── docs/
-│   ├── ARCHITECTURE.md   # TAO cycle, state schema, transport config
-│   └── PROJECT_PLAN.md   # Goals, phases, acceptance criteria
-├── .github/
-│   └── workflows/
-│       └── ci.yml        # PR-triggered test pipeline
-├── .env.example          # Copy to .env; never commit real secrets
-├── .gitignore
-├── pyproject.toml        # Dependencies and project metadata
-├── README.md             # This file
+│   ├── ARCHITECTURE.md     # TAO cycle, state schema, transport config
+│   └── PROJECT_PLAN.md     # Goals, phases, acceptance criteria
+├── .env.example            # Copy to .env; never commit real secrets
+├── pyproject.toml          # Dependencies and project metadata
+├── README.md               # This file
 ├── src/
-│   ├── __init__.py
 │   ├── agent/
-│   │   ├── __init__.py
-│   │   ├── state.py      # AgentState TypedDict schema
-│   │   ├── graph.py      # LangGraph state machine (TAO cycle)
-│   │   ├── nodes.py      # think / act / observe / answer / verify nodes
-│   │   └── tools.py      # FastMCP client wrapper for wikiRag
+│   │   ├── state.py        # AgentState TypedDict schema
+│   │   ├── graph.py        # LangGraph state machine (TAO cycle)
+│   │   ├── nodes.py        # think / act / observe / verify / answer nodes
+│   │   └── tools.py        # FastMCP client wrapper for wikiRag
 │   ├── guardrails/
-│   │   ├── __init__.py
-│   │   ├── input.py      # Prompt injection + length checks
-│   │   └── output.py     # PII/secret leak + OWASP Top 10
+│   │   ├── input.py        # Prompt injection + length checks
+│   │   └── output.py       # PII/secret leak + OWASP checks
 │   └── tracing/
-│       ├── __init__.py
 │       └── instrumentation.py  # OpenTelemetry spans → Langfuse
 └── tests/
-    ├── __init__.py
-    ├── test_agent_graph.py   # Trajectory validation, tool correctness
-    ├── test_guardrails.py    # Prompt injection, output validation
-    └── test_mcp_client.py    # wikiRag MCP client connection tests
+    ├── test_agent_graph.py
+    ├── test_e2e_tao_cycle.py
+    ├── test_guardrails.py
+    ├── test_guardrail_integration.py
+    ├── test_mcp_client.py
+    ├── test_tracing.py
+    └── conftest.py
 ```
 
-## Setup
+## Prerequisites
 
-1. Copy `.env.example` to `.env` and fill in your values:
+| Requirement | Details |
+|---|---|
+| Python **3.12** | Use `py -3.12`. Python 3.13 (32-bit) has no `torch`/`sentence-transformers` wheels. |
+| **Ollama** | Serving `qwen2.5:7b` at `http://localhost:11434`. |
+| **wikiRag checkout** | The `ragAgent` repo, with an index under `data/indexes/`. |
+| Embedding model | `sentence-transformers/all-MiniLM-L6-v2`, cached in the Hugging Face cache (~90 MB). |
+| Ports | `8000` (MCP server), `11434` (Ollama). |
 
-   ```powershell
-   copy .env.example .env
-   ```
+The bundled index is `ragAgent/data/indexes/test-baseline`, built from the
+`neural-bridge/rag-dataset-12000` test split. Questions outside that corpus
+will correctly trigger the "not enough information" response — that is expected,
+not a bug.
 
-2. Install dependencies:
+---
 
-   ```bash
-   pip install -e ".[dev]"
-   ```
+## Quick Start: run wikiRag + wikiAgent
 
-3. Ensure the `wikiRag` MCP server is running locally (stdio or Streamable HTTP).
+Use **two terminals**: one for the wikiRag server, one for the wikiAgent CLI.
 
-   Start it from the `ragAgent` checkout with **its own `src` first on
-   `PYTHONPATH`**. This matters: if `researchAgent` is also installed in
-   editable mode, an unrelated top-level `tracing` package can shadow
-   `ragAgent`'s and the server crashes with
-   `ImportError: cannot import name 'get_langfuse' from 'tracing'`.
-
-   ```powershell
-   cd C:\Users\fyf08\OneDrive\Desktop\CODE\ragAgent
-   $env:PYTHONPATH = "$PWD\src"
-   $env:HF_HUB_OFFLINE = "1"   # if the embedding model is already cached
-   py -3.12 -m src.mcp_server.server --transport http --host 127.0.0.1 --port 8000
-   ```
-
-   A `GET /mcp` returning `406` is normal (the endpoint speaks JSON-RPC over
-   `POST`); `POST /mcp` should return `200`.
-
-## Running the agent
-
-With the `wikiRag` server on `http://localhost:8000/mcp` and Ollama serving
-`qwen2.5:7b` on `http://localhost:11434`:
+Set these once per shell (change the paths to your checkouts):
 
 ```powershell
-cd C:\Users\fyf08\OneDrive\Desktop\CODE\wikiAgent
+$RAG = "C:\path\to\ragAgent"
+$WIKI = "C:\path\to\wikiAgent"
+```
+
+### Step 1 — Install dependencies
+
+```powershell
+# wikiRag
+cd $RAG
+py -3.12 -m pip install -e .
+
+# wikiAgent
+cd $WIKI
+py -3.12 -m pip install -e ".[dev]"
+```
+
+### Step 2 — Start Ollama and pull the model
+
+```powershell
+ollama serve          # skip if the Ollama app/service is already running
+ollama pull qwen2.5:7b
+```
+
+Verify it is up:
+
+```powershell
+curl.exe -s http://localhost:11434/api/tags
+```
+
+### Step 3 — Start the wikiRag MCP server (terminal 1)
+
+```powershell
+cd $RAG
+$env:PYTHONPATH = "$RAG\src"
+$env:HF_HUB_OFFLINE = "1"     # use the already-cached embedding model
+py -3.12 -m src.mcp_server.server --transport http --host 127.0.0.1 --port 8000
+```
+
+Leave this terminal running. You should see
+`Uvicorn running on http://127.0.0.1:8000`.
+
+> **Why `PYTHONPATH` matters:** `ragAgent` uses top-level imports such as
+> `from tracing import get_langfuse`. If another project (`researchAgent`) is
+> also installed in editable mode, its `tracing` package can shadow wikiRag's
+> and the server crashes with
+> `ImportError: cannot import name 'get_langfuse' from 'tracing'`.
+> Setting `PYTHONPATH` to `ragAgent\src` (and running from the repo root)
+> guarantees the correct package wins.
+
+**Authentication (optional).** By default no token is configured and all tools
+are open, which is what the simple CLI expects. To require a bearer token:
+
+```powershell
+$env:MCP_AUTH_TOKEN = "my-dev-token"
+# or allow anonymous read-only access while write tools stay locked:
+$env:MCP_AUTH_ALLOW_ANON = "1"
+# or pass it explicitly:
+py -3.12 -m src.mcp_server.server --transport http --port 8000 --token my-dev-token
+```
+
+`chat_ollama.py` does not send an `Authorization` header, so leave
+`MCP_AUTH_TOKEN` unset (or set `MCP_AUTH_ALLOW_ANON=1`) when using it.
+
+### Step 4 — Start wikiAgent (terminal 2)
+
+```powershell
+cd $WIKI
 $env:PYTHONPATH = "src"
 py -3.12 chat_ollama.py
 ```
 
-Then type any question. The CLI prints the grounded answer, real retrieved
-document ids, the eval score, and each verified citation. `EVAL_BASELINE`
-controls the evidence-quality threshold (default `0.60`; lower it, e.g.
-`$env:EVAL_BASELINE = "0.1"`, to accept weaker evidence and answer sooner).
-If the evidence never clears the baseline (repeated query, max iterations, or
-no verifiable citations), the agent stops and returns an explicit
-"not enough information to answer" message instead of `None` or a guess.
+You should see:
+
+```text
+[Connected to wikiRag MCP server]
+[Connected to Ollama qwen2.5:7b]
+```
+
+Then type a question at the `>` prompt. Type `quit` or `exit` to stop.
+
+A successful end-to-end run looks like this:
+
+```text
+> Who is the music director of the Quebec Symphony Orchestra?
+
+============================================================
+Question:  Who is the music director of the Quebec Symphony Orchestra?
+Answer:    The music director of the Quebec Symphony Orchestra is Fabien Gabel. [test-0-0]
+Complete:  True
+Iterations: 1
+Eval Score: 0.880
+Eval Baseline: 0.6
+Guardrail Blocks: 0
+
+--- Thoughts ---
+  1. Decided: search for 'Music director of Quebec Symphony Orchestra'.
+
+--- Verified Citations ---
+  [test-0-0] HOUSTON (Jan. 23, 2018) – Fabien Gabel, music director of the Quebec Symphony Orchestra...
+  [test-1371-0] Symphony Orchestra, to celebrate the re-opening ... (verified)
+============================================================
+```
+
+### Step 5 — Stop the server when done
+
+```powershell
+Get-Process -Id (Get-NetTCPConnection -LocalPort 8000 -State Listen).OwningProcess | Stop-Process -Force
+```
+
+---
+
+## Understanding the output
+
+| Field | Meaning |
+|---|---|
+| **Answer** | Final synthesized answer with inline citations to real document IDs. |
+| **Complete** | Whether the TAO cycle reached a terminal state. |
+| **Iterations** | Number of think → act → observe loops performed. |
+| **Eval Score** | Heuristic evidence-quality score (0–1): keyword overlap with the question + retrieved-text length. |
+| **Eval Baseline** | Minimum score required to answer (`EVAL_BASELINE`, default `0.60`). |
+| **Guardrail Blocks** | Number of inputs/outputs blocked by the guardrails. |
+| **Thoughts** | The decision the LLM made at each iteration (search vs. answer). |
+| **Verified Citations** | Real document IDs confirmed to exist via `get_doc`, with provenance. |
+
+### What happens when evidence is weak
+
+The agent answers **only** when `eval_score >= eval_baseline` *and* at least one
+citation verifies. If it stops first (a repeated query, the 10-iteration cap, or
+no verifiable citations), it returns an explicit abstention instead of `None` or
+a guess:
+
+```text
+> who is Gregory Johnson?
+
+Answer: I don't have enough information to answer "who is Gregory Johnson?".
+        The available evidence is insufficient (the retrieved evidence scored
+        0.400, below the required baseline of 0.60), so I won't guess.
+Iterations: 2
+Eval Score: 0.400
+Eval Baseline: 0.6
+```
+
+Lower the bar with `$env:EVAL_BASELINE = "0.1"` to answer sooner on weaker
+evidence; raise it for stricter grounding.
+
+## How the TAO loop works
+
+```text
+think ──► act (MCP tool call) ──► observe (score evidence)
+  ▲                                      │
+  │        score < baseline / no citations
+  └──────────────────────────────────────┘
+                                         │ score ≥ baseline AND citations exist
+                                         ▼
+                                  verify (get_doc) ──► answer ──► END
+
+repeated query / max iterations ──► "not enough information" answer
+```
+
+1. **Think** — the LLM chooses `SEARCH:<query>` or `ANSWER` (it may not answer
+   before any evidence exists).
+2. **Act** — calls `search_docs` over MCP and records the result.
+3. **Observe** — parses real `document_id`s into citations and scores evidence.
+4. **Verify** — confirms each cited document exists via `get_doc`; MCP
+   `isError` responses are treated as failures.
+5. **Answer** — the LLM writes a grounded answer using only verified evidence.
+
+## Configuration
+
+`chat_ollama.py` hardcodes the local MCP URL (`http://localhost:8000/mcp`) and
+Ollama model (`qwen2.5:7b`); the only environment variable it reads is
+`EVAL_BASELINE`. The LangGraph path (`src/agent`) reads the environment
+variables below (the same names are listed in `.env.example`; set them in your
+shell — nothing auto-loads `.env`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EVAL_BASELINE` | `0.60` | Minimum evidence score required to answer. |
+| `MAX_ITERATIONS` | `10` | TAO loop cap. |
+| `SEARCH_TOP_K` | `5` | Chunks returned per `search_docs` call. |
+| `MCP_TIMEOUT_S` | `30` | Per-call MCP timeout. |
+| `WIKIRAG_MCP_URL` | `http://localhost:8000/mcp` | MCP endpoint (LangGraph path). |
+| `WIKIRAG_MCP_TRANSPORT` | `stdio` | `stdio` or `streamable_http` (LangGraph path). |
+| `LLM_PROVIDER` | `ollama` | `ollama`, `openai`, or `anthropic` (LangGraph path). |
+| `LLM_MODEL` | `qwen2.5:7b` | Chat model (LangGraph path). |
+| `OLLAMA_HOST` | `http://localhost:11434` | Ollama endpoint (LangGraph path). |
+| `USE_LLM` | `false` | `true` enables LLM think/answer; otherwise rule-based (LangGraph path). |
+| `MCP_AUTH_TOKEN` | *(unset)* | Server-side bearer token; if set, clients must authenticate. |
+| `MCP_AUTH_ALLOW_ANON` | `0` | `1` allows unauthenticated read-only access. |
+| `HF_HUB_OFFLINE` | *(unset)* | `1` loads the embedding model from cache without network. |
+
+## Troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `ImportError: cannot import name 'get_langfuse' from 'tracing'` | Wrong `tracing` package wins on `sys.path` (another editable install). | Set `PYTHONPATH="$RAG\src"`, `cd $RAG`, and start with `-m src.mcp_server.server`. |
+| `POST /mcp ... 404 Not Found` | Server not running, wrong URL, or an old instance on port 8000. | Check `Get-NetTCPConnection -LocalPort 8000 -State Listen`; restart the server. |
+| `GET /mcp` returns `406` | Normal — the endpoint speaks JSON-RPC over `POST`. | No action needed. |
+| `GET /health` returns `404` | The server has no `/health` route. | Harmless. |
+| `[Errno 10048] address already in use` | Another process holds port 8000. | `Get-Process -Id (Get-NetTCPConnection -LocalPort 8000 -State Listen).OwningProcess \| Stop-Process -Force` |
+| `Eval Score: 0.000`, no citations | Server unreachable or empty search results. | Verify the server is listening and `search_docs` returns results. |
+| Hugging Face `WinError 10060` | No network access to download the embedding model. | Use a cached model with `HF_HUB_OFFLINE=1`, or pre-download it once. |
+| `[WARNING] Could not connect to Ollama` | Ollama not running or model missing. | `ollama serve`, then `ollama pull qwen2.5:7b`. |
+| First search is slow | The embedding model is loading. | Expected; subsequent calls are fast. |
+| Question returns "not enough information" | The answer is not in the index (data coverage). | Try a covered question or ingest/index additional documents in wikiRag. |
+
+## Testing
+
+Static test suite (uses a mocked MCP client, no server needed):
+
+```powershell
+cd $WIKI
+$env:PYTHONPATH = "src"
+py -3.12 -m pytest -q
+# 47 passed
+```
+
+Live smoke test (requires the wikiRag server + Ollama from the Quick Start):
+
+```powershell
+py -3.12 chat_ollama.py
+> Who is the music director of the Quebec Symphony Orchestra?
+```
+
+The wikiRag repo has its own test suite; run it from `$RAG` with
+`$env:PYTHONPATH="$RAG\src"` and `py -3.12 -m pytest -q`.
 
 ## Implementation Phases
 
@@ -110,14 +312,14 @@ See `docs/PROJECT_PLAN.md` for the six-phase plan:
 5. **Phase 5** — Tests & CI
 6. **Phase 6** — Documentation & resume bullet
 
-See `docs/ARCHITECTURE.md` for the detailed setup architecture, component map,
-and implementation placeholders.
+See `docs/ARCHITECTURE.md` for the detailed architecture and component map.
 
 ## Relationship to wikiRag
 
-- **wikiRag** = retrieval infrastructure (indexing, hybrid search, MCP server exposure)
-- **wikiAgent** = application layer (multi-step reasoning, tool orchestration, answer synthesis)
-- wikiAgent **consumes** wikiRag's MCP server; it does not duplicate retrieval logic
+- **wikiRag** = retrieval infrastructure (indexing, hybrid search, MCP server exposure).
+- **wikiAgent** = application layer (multi-step reasoning, tool orchestration,
+  answer synthesis).
+- wikiAgent **consumes** wikiRag's MCP server; it does not duplicate retrieval logic.
 
 ## License
 
