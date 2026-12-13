@@ -172,7 +172,7 @@ async def think_node(state: AgentState, mcp_client: RealMCPClient, llm: OllamaCl
     thoughts = state.get("thoughts", [])
     observations = state.get("observations", [])
     eval_score = state.get("eval_score")
-    eval_baseline = state.get("eval_baseline", 0.10)
+    eval_baseline = state.get("eval_baseline", 0.60)
     iteration = state.get("iteration", 0) + 1
 
     obs_text = "\n".join(f"- {o[:200]}" for o in observations[-5:]) if observations else "(none yet)"
@@ -440,7 +440,7 @@ async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient)
         "iteration": 0,
         "is_complete": False,
         "eval_score": None,
-        "eval_baseline": float(os.environ.get("EVAL_BASELINE", "0.10")),
+        "eval_baseline": float(os.environ.get("EVAL_BASELINE", "0.60")),
         "error": None,
         "retry_count": 0,
         "verified_citations": [],
@@ -475,7 +475,7 @@ async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient)
         state = await act_node(state, mcp_client)
         state = await observe_node(state)
 
-        if state.get("eval_score", 0) >= state.get("eval_baseline", 0.10) and state.get("citations"):
+        if state.get("eval_score", 0) >= state.get("eval_baseline", 0.60) and state.get("citations"):
             state = await verify_node(state, mcp_client)
             state = await answer_node(state, llm)
             break

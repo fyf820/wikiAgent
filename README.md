@@ -93,8 +93,8 @@ py -3.12 chat_ollama.py
 
 Then type any question. The CLI prints the grounded answer, real retrieved
 document ids, the eval score, and each verified citation. `EVAL_BASELINE`
-controls the evidence-quality threshold (default `0.10`; raise it, e.g.
-`$env:EVAL_BASELINE = "0.6"`, to force re-search on weak evidence).
+controls the evidence-quality threshold (default `0.60`; lower it, e.g.
+`$env:EVAL_BASELINE = "0.1"`, to accept weaker evidence and answer sooner).
 
 ## Implementation Phases
 
