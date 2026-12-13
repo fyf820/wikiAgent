@@ -397,6 +397,10 @@ async def answer_node(state: AgentState, llm: OllamaClient) -> AgentState:
         for c in verified_citations
     ) if verified_citations else "(none)"
 
+    example_id = (
+        verified_citations[0].get("doc_id", "doc_1") if verified_citations else "doc_1"
+    )
+
     prompt = f"""You are a research assistant. Answer the question using only the provided evidence.
 
 Question: {question}
@@ -411,9 +415,9 @@ Evidence quality: {eval_score if eval_score is not None else 'N/A'}
 
 Instructions:
 - Answer directly using only the evidence.
-- Include inline citations like [doc_1].
+- Cite the actual document ids shown under "Verified citations", e.g. [{example_id}].
+- Never invent ids such as doc_1 unless it literally appears in the citations.
 - If evidence is insufficient, say so honestly.
-- Do not fabricate citations.
 
 Answer:"""
 
