@@ -10,6 +10,7 @@ Usage:
 
 import asyncio
 import json
+import os
 import sys
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -71,27 +72,53 @@ class RealMCPClient:
             },
         )
 
+    def _call_tool(self, name: str, arguments: dict) -> Any:
+        """Call an MCP tool and return its *parsed* payload.
+
+        MCP wraps every tool result as::
+
+            {"result": {"content": [{"type": "text", "text": "<json>"}],
+                        "isError": false}}
+
+        so we unwrap the text block and JSON-decode it. Tool-level errors
+        (``isError: true``) are raised so callers can react to them instead
+        of silently treating an error message as valid evidence.
+        """
+        response = self._request(
+            "tools/call", {"name": name, "arguments": arguments}
+        )
+        result = response.get("result") or {}
+
+        content = result.get("content") or []
+        text = content[0].get("text", "") if content else ""
+
+        if result.get("isError"):
+            raise RuntimeError(f"{name} failed: {text or 'unknown tool error'}")
+
+        if not text:
+            return None
+        try:
+            return json.loads(text)
+        except (ValueError, TypeError):
+            return text
+
     async def search_docs(self, query: str, top_k: int = 5):
         return await asyncio.to_thread(
-            lambda: self._request(
-                "tools/call",
-                {"name": "search_docs", "arguments": {"input": {"query": query, "top_k": top_k}}},
+            lambda: self._call_tool(
+                "search_docs", {"input": {"query": query, "top_k": top_k}}
             ),
         )
 
     async def get_doc(self, doc_id: str):
         return await asyncio.to_thread(
-            lambda: self._request(
-                "tools/call",
-                {"name": "get_doc", "arguments": {"input": {"doc_id": doc_id}}},
-            ),
+            lambda: self._call_tool("get_doc", {"input": {"doc_id": doc_id}}),
         )
 
     async def list_collections(self):
+        # The server declares the parameter as ``_input`` (FastMCP keeps the
+        # leading underscore), so ``{"input": {}}`` triggers a validation error.
         return await asyncio.to_thread(
-            lambda: self._request(
-                "tools/call", {"name": "list_collections", "arguments": {"input": {}}}
-            ),
+            lambda: self._call_tool("list_collections", {"_input": {}}),
         )
 
     async def is_healthy(self):
@@ -234,7 +261,10 @@ async def act_node(state: AgentState, mcp_client: RealMCPClient) -> AgentState:
             return {**state, "error": f"Unknown tool: {tool_name}", "observations": list(observations)}
 
         new_observations = list(observations)
-        new_observations.append(str(result))
+        if isinstance(result, (dict, list)):
+            new_observations.append(json.dumps(result))
+        else:
+            new_observations.append(str(result))
 
         return {**state, "observations": new_observations, "error": None}
 
@@ -258,36 +288,48 @@ async def observe_node(state: AgentState) -> AgentState:
 
     latest_obs = observations[-1]
 
+    # Parse the raw observation into structured citations. The wikiRag
+    # ``search_docs`` tool returns ``{"results": [{document_id, text, ...}]}``
+    # and ``get_doc`` returns ``{"doc_id", "text", "metadata"}``.
     try:
-        import json
         parsed = json.loads(latest_obs)
-        if "result" in parsed and "chunks" in parsed["result"]:
-            new_citations = list(citations)
-            for chunk in parsed["result"]["chunks"]:
-                doc_id = chunk.get("doc_id", f"doc_{len(new_citations)+1}")
-                snippet = chunk.get("text", "")[:200]
-                new_citations.append({
-                    "doc_id": doc_id,
-                    "snippet": snippet,
-                    "source": "search_docs",
-                    "verification_status": "pending",
-                })
-        else:
-            new_citations = list(citations)
+    except (ValueError, TypeError):
+        parsed = None
+
+    new_citations = list(citations)
+    seen_ids = {
+        c.get("doc_id") for c in new_citations if isinstance(c, dict)
+    }
+
+    results = parsed.get("results") if isinstance(parsed, dict) else None
+    if isinstance(results, list) and results:
+        for chunk in results:
+            if not isinstance(chunk, dict):
+                continue
+            doc_id = (
+                chunk.get("document_id")
+                or chunk.get("doc_id")
+                or chunk.get("id")
+                or f"doc_{len(new_citations) + 1}"
+            )
+            if doc_id in seen_ids:
+                continue
+            seen_ids.add(doc_id)
             new_citations.append({
-                "doc_id": f"doc_{len(new_citations)+1}",
-                "snippet": latest_obs[:200],
+                "doc_id": doc_id,
+                "snippet": str(chunk.get("text", ""))[:200],
                 "source": "search_docs",
                 "verification_status": "pending",
             })
-    except Exception:
-        new_citations = list(citations)
-        new_citations.append({
-            "doc_id": f"doc_{len(new_citations)+1}",
-            "snippet": latest_obs[:200],
-            "source": "search_docs",
-            "verification_status": "pending",
-        })
+    elif isinstance(parsed, dict) and parsed.get("doc_id"):
+        doc_id = parsed.get("doc_id")
+        if doc_id not in seen_ids:
+            new_citations.append({
+                "doc_id": doc_id,
+                "snippet": str(parsed.get("text", ""))[:200],
+                "source": "get_doc",
+                "verification_status": "pending",
+            })
 
     question = state.get("question", "")
     question_words = set(w.lower() for w in question.split() if len(w) > 3)
@@ -297,7 +339,9 @@ async def observe_node(state: AgentState) -> AgentState:
     length_score = min(len(latest_obs) / 500.0, 1.0)
     eval_score = round(0.6 * keyword_score + 0.4 * length_score, 3)
 
-    new_observations = list(observations) + [f"[observe] eval_score={eval_score:.3f}"]
+    # Keep observations as raw evidence only (no eval markers) so the
+    # think/answer prompts are not polluted by our own bookkeeping.
+    new_observations = list(observations)
 
     return {
         **state,
@@ -396,7 +440,7 @@ async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient)
         "iteration": 0,
         "is_complete": False,
         "eval_score": None,
-        "eval_baseline": 0.10,
+        "eval_baseline": float(os.environ.get("EVAL_BASELINE", "0.10")),
         "error": None,
         "retry_count": 0,
         "verified_citations": [],
