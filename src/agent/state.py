@@ -51,3 +51,7 @@ class AgentState(TypedDict):
     output_valid: bool | None
     output_reason: str | None
     guardrail_blocks: int
+
+    # Memory fields (memo system)
+    from_memo: bool  # True if answer came from memo cache
+    memo_similarity: float | None  # Cosine similarity to cached entry

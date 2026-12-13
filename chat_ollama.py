@@ -20,6 +20,7 @@ sys.path.insert(0, "src")
 from src.agent.state import AgentState
 from src.agent.graph import build_graph
 from src.agent.nodes import verify_trajectory
+from src.agent.memory import MemoStore
 from src.guardrails.input import validate_input
 from src.guardrails.output import validate_output
 
@@ -451,8 +452,55 @@ def _insufficient_evidence_answer(question: str, eval_score, baseline) -> str:
     )
 
 
-async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient) -> dict:
-    """Run the full TAO cycle."""
+async def run_agent(
+    question: str,
+    mcp_client: RealMCPClient,
+    llm: OllamaClient,
+    memo_store: Optional[MemoStore] = None,
+) -> dict:
+    """Run the full TAO cycle.
+
+    Before searching, checks the memo store for a semantically similar
+    cached answer. After a successful answer (eval >= baseline with
+    verified citations), stores the Q&A pair to the memo store.
+    """
+    # --- Memo lookup: return cached answer if similar question exists ---
+    if memo_store is not None:
+        cached = memo_store.lookup(question)
+        if cached is not None:
+            return {
+                "question": question,
+                "thoughts": [
+                    f"Decided: answer from memo cache "
+                    f"(similarity={cached['similarity']:.3f}, "
+                    f"stored eval={cached['eval_score']:.3f})"
+                ],
+                "actions": [],
+                "observations": [],
+                "citations": cached.get("citations", []),
+                "final_answer": cached["answer"],
+                "iteration": 0,
+                "is_complete": True,
+                "eval_score": cached.get("eval_score"),
+                "eval_baseline": float(os.environ.get("EVAL_BASELINE", "0.60")),
+                "error": None,
+                "retry_count": 0,
+                "verified_citations": [
+                    {
+                        "doc_id": c.get("doc_id", "?"),
+                        "verification_status": "from_memo",
+                    }
+                    for c in cached.get("citations", [])
+                ],
+                "input_valid": True,
+                "input_reason": None,
+                "output_valid": None,
+                "output_reason": None,
+                "guardrail_blocks": 0,
+                "from_memo": True,
+                "memo_similarity": cached.get("similarity"),
+            }
+
     graph = build_graph()
 
     state: AgentState = {
@@ -519,6 +567,23 @@ async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient)
             state.get("eval_baseline", 0.60),
         )
 
+    # --- Memo store: persist successful answers for future reuse ---
+    if (
+        memo_store is not None
+        and state.get("is_complete")
+        and state.get("final_answer")
+        and state.get("eval_score") is not None
+        and state.get("eval_score", 0) >= state.get("eval_baseline", 0.60)
+        and not state.get("from_memo", False)
+    ):
+        memo_store.store(
+            question=question,
+            answer=state["final_answer"],
+            citations=state.get("verified_citations", []),
+            eval_score=state["eval_score"],
+            session_id=None,
+        )
+
     return state
 
 
@@ -550,6 +615,10 @@ async def main():
         print("[Falling back to rule-based mode]\n", flush=True)
         llm = None
 
+    # Initialize memo store (SQLite + sentence-transformers, offline)
+    memo_store = MemoStore()
+    print(f"[Memo store: {memo_store.db_path} ({memo_store.count()} entries)]\n", flush=True)
+
     while True:
         try:
             question = input("\n> ").strip()
@@ -566,7 +635,7 @@ async def main():
         print("\n[Searching and reasoning...]", flush=True)
 
         try:
-            result = await run_agent(question, mcp_client, llm)
+            result = await run_agent(question, mcp_client, llm, memo_store)
 
             print("\n" + "=" * 60)
             print(f"Question:  {result['question']}")
@@ -576,6 +645,12 @@ async def main():
             print(f"Eval Score: {result.get('eval_score'):.3f}" if result.get('eval_score') is not None else "Eval Score: N/A")
             print(f"Eval Baseline: {result.get('eval_baseline')}")
             print(f"Guardrail Blocks: {result.get('guardrail_blocks')}")
+
+            if result.get("from_memo"):
+                sim = result.get("memo_similarity")
+                print(f"From Memo:  Yes (similarity={sim:.3f})")
+            else:
+                print(f"From Memo:  No")
 
             if result.get("error"):
                 print(f"Error: {result['error']}")
