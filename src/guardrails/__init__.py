@@ -10,7 +10,7 @@ from .output import validate_output, validate_output_detailed
 
 __all__ = [
     "validate_input",
-    "validate_output",
     "validate_input_detailed",
+    "validate_output",
     "validate_output_detailed",
 ]

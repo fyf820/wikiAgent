@@ -11,8 +11,8 @@ from .instrumentation import (
 )
 
 __all__ = [
-    "setup_tracing",
-    "trace_node",
     "get_tracer",
     "is_tracing_enabled",
+    "setup_tracing",
+    "trace_node",
 ]

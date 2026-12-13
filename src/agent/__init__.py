@@ -24,16 +24,21 @@ _verify_node = None
 
 
 def _ensure_langgraph():
-    global _build_graph, _think_node, _act_node, _observe_node, _answer_node, _verify_node
+    global \
+        _build_graph, \
+        _think_node, \
+        _act_node, \
+        _observe_node, \
+        _answer_node, \
+        _verify_node
     if _build_graph is None:
         from .graph import build_graph as _bg
-        from .nodes import (
-            think_node as _tn,
-            act_node as _an,
-            observe_node as _on,
-            answer_node as _awn,
-            verify_node as _vn,
-        )
+        from .nodes import act_node as _an
+        from .nodes import answer_node as _awn
+        from .nodes import observe_node as _on
+        from .nodes import think_node as _tn
+        from .nodes import verify_node as _vn
+
         _build_graph = _bg
         _think_node = _tn
         _act_node = _an
@@ -43,7 +48,14 @@ def _ensure_langgraph():
 
 
 def __getattr__(name):
-    if name in ("build_graph", "think_node", "act_node", "observe_node", "answer_node", "verify_node"):
+    if name in (
+        "build_graph",
+        "think_node",
+        "act_node",
+        "observe_node",
+        "answer_node",
+        "verify_node",
+    ):
         _ensure_langgraph()
         return {
             "build_graph": _build_graph,

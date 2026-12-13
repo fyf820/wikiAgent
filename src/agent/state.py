@@ -4,7 +4,7 @@ This module defines the shared state dictionary that flows through the
 think → act → observe → verify → answer nodes of the research agent.
 """
 
-from typing import TypedDict, Optional, List
+from typing import TypedDict
 
 
 class AgentState(TypedDict):
@@ -34,20 +34,20 @@ class AgentState(TypedDict):
     """
 
     question: str
-    thoughts: List[str]
-    actions: List[dict]
-    observations: List[str]
-    citations: List[dict]
-    final_answer: Optional[str]
+    thoughts: list[str]
+    actions: list[dict]
+    observations: list[str]
+    citations: list[dict]
+    final_answer: str | None
     iteration: int  # max MAX_ITERATIONS to prevent infinite loops
     is_complete: bool
-    eval_score: Optional[float]
+    eval_score: float | None
     eval_baseline: float
-    error: Optional[str]
+    error: str | None
     retry_count: int
-    verified_citations: List[dict]
+    verified_citations: list[dict]
     input_valid: bool
-    input_reason: Optional[str]
-    output_valid: Optional[bool]
-    output_reason: Optional[str]
+    input_reason: str | None
+    output_valid: bool | None
+    output_reason: str | None
     guardrail_blocks: int

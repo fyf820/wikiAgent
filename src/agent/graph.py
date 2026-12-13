@@ -9,18 +9,20 @@ Builds a StateGraph over AgentState with conditional edges for:
 """
 
 import os
+from typing import Any
 
-from langgraph.graph import StateGraph, END
+from langgraph.graph import END, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
-from .state import AgentState
 from .nodes import (
-    think_node,
     act_node,
-    observe_node,
     answer_node,
+    observe_node,
+    think_node,
     verify_node,
     verify_trajectory,
 )
+from .state import AgentState
 
 
 def route_think(state: AgentState) -> str:
@@ -66,7 +68,7 @@ def route_observe(state: AgentState) -> str:
     return "verify"
 
 
-def build_graph() -> StateGraph:
+def build_graph() -> CompiledStateGraph[AgentState, None, AgentState, Any]:
     """Assemble and compile the LangGraph TAO state machine.
 
     Node execution order:

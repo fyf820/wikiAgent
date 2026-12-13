@@ -1,6 +1,5 @@
 """Shared test fixtures for wikiAgent test suite."""
 
-from typing import Any, Dict
 from unittest.mock import AsyncMock
 
 import pytest
@@ -101,7 +100,9 @@ def failing_mcp_client() -> AsyncMock:
     client = AsyncMock()
     client.search_docs = AsyncMock(side_effect=ConnectionError("Server unreachable"))
     client.get_doc = AsyncMock(side_effect=ConnectionError("Server unreachable"))
-    client.list_collections = AsyncMock(side_effect=ConnectionError("Server unreachable"))
+    client.list_collections = AsyncMock(
+        side_effect=ConnectionError("Server unreachable")
+    )
     client.is_healthy = AsyncMock(return_value=False)
     return client
 

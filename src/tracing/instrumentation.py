@@ -14,7 +14,8 @@ import asyncio
 import functools
 import hashlib
 import os
-from typing import Any, Callable, Optional
+from collections.abc import Callable
+from typing import Any
 
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
@@ -24,8 +25,7 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
-
-_TRACER: Optional[trace.Tracer] = None
+_TRACER: trace.Tracer | None = None
 _TRACING_ENABLED: bool = False
 
 
@@ -82,9 +82,9 @@ def setup_tracing() -> None:
     _TRACER = trace.get_tracer(__name__, "0.1.0")
 
 
-def _parse_headers(headers_str: str) -> dict:
+def _parse_headers(headers_str: str) -> dict[str, str]:
     """Parse comma-separated key=value headers string into a dict."""
-    headers = {}
+    headers: dict[str, str] = {}
     if not headers_str:
         return headers
     for item in headers_str.split(","):
@@ -95,7 +95,7 @@ def _parse_headers(headers_str: str) -> dict:
     return headers
 
 
-def get_tracer() -> Optional[trace.Tracer]:
+def get_tracer() -> trace.Tracer | None:
     """Return the OpenTelemetry tracer, or None if not initialized."""
     return _TRACER
 
@@ -171,10 +171,13 @@ def trace_node(node_name: str) -> Callable:
                     setup_tracing()
 
                 tracer = get_tracer()
+                assert tracer is not None
                 state = kwargs.get("state") or (args[0] if args else {})
 
                 with tracer.start_as_current_span(node_name) as span:
-                    _set_span_attributes(span, node_name, state if isinstance(state, dict) else {})
+                    _set_span_attributes(
+                        span, node_name, state if isinstance(state, dict) else {}
+                    )
                     try:
                         result = await func(*args, **kwargs)
                         # Update span attributes with result state
@@ -197,10 +200,13 @@ def trace_node(node_name: str) -> Callable:
                     setup_tracing()
 
                 tracer = get_tracer()
+                assert tracer is not None
                 state = kwargs.get("state") or (args[0] if args else {})
 
                 with tracer.start_as_current_span(node_name) as span:
-                    _set_span_attributes(span, node_name, state if isinstance(state, dict) else {})
+                    _set_span_attributes(
+                        span, node_name, state if isinstance(state, dict) else {}
+                    )
                     try:
                         result = func(*args, **kwargs)
                         if isinstance(result, dict):

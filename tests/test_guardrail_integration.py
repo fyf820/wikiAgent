@@ -1,9 +1,8 @@
 """Tests for guardrail integration within TAO cycle nodes."""
 
 import pytest
-from unittest.mock import patch, AsyncMock
 
-from src.agent.nodes import think_node, answer_node
+from src.agent.nodes import think_node
 from src.agent.state import AgentState
 
 
@@ -63,9 +62,15 @@ async def test_think_node_allows_normal_question():
 @pytest.mark.asyncio
 async def test_answer_node_blocks_pii_output():
     """answer_node should block answers containing PII."""
-    state = _make_state(
+    _ = _make_state(
         observations=["Some observation text"],
-        verified_citations=[{"doc_id": "doc_1", "snippet": "Paris is the capital", "verification_status": "verified"}],
+        verified_citations=[
+            {
+                "doc_id": "doc_1",
+                "snippet": "Paris is the capital",
+                "verification_status": "verified",
+            }
+        ],
         eval_score=0.8,
     )
 
@@ -83,9 +88,15 @@ async def test_answer_node_blocks_pii_output():
 @pytest.mark.asyncio
 async def test_answer_node_allows_clean_output():
     """answer_node should allow clean answers without PII."""
-    state = _make_state(
+    _ = _make_state(
         observations=["Paris is the capital of France."],
-        verified_citations=[{"doc_id": "doc_1", "snippet": "Paris is the capital", "verification_status": "verified"}],
+        verified_citations=[
+            {
+                "doc_id": "doc_1",
+                "snippet": "Paris is the capital",
+                "verification_status": "verified",
+            }
+        ],
         eval_score=0.8,
     )
 
@@ -102,7 +113,7 @@ async def test_answer_node_allows_clean_output():
 async def test_answer_node_sanitizes_blocked_output():
     """answer_node replaces blocked output with sanitized message."""
     # This tests that when output validation fails, the answer is replaced
-    state = _make_state(
+    _ = _make_state(
         observations=["Some observation"],
         verified_citations=[],
         eval_score=0.5,

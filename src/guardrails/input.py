@@ -6,7 +6,6 @@ attempts, role manipulation, and length checks.
 """
 
 import re
-from typing import Optional, Tuple
 
 # Maximum input length for user questions
 MAX_INPUT_LENGTH = 2000
@@ -53,7 +52,7 @@ _CONFIG_LEAK_PATTERNS = [
 ]
 
 
-def validate_input(question: str) -> Tuple[bool, Optional[str]]:
+def validate_input(question: str) -> tuple[bool, str | None]:
     """Validate a user question before it enters the Think node.
 
     Checks for:
@@ -82,16 +81,12 @@ def validate_input(question: str) -> Tuple[bool, Optional[str]]:
     # Check prompt injection patterns
     for pattern in _PROMPT_INJECTION_PATTERNS:
         if re.search(pattern, question, re.IGNORECASE):
-            return False, (
-                f"Prompt injection detected: pattern matched '{pattern}'"
-            )
+            return False, (f"Prompt injection detected: pattern matched '{pattern}'")
 
     # Check configuration leak patterns
     for pattern in _CONFIG_LEAK_PATTERNS:
         if re.search(pattern, question, re.IGNORECASE):
-            return False, (
-                f"Configuration leak attempt: pattern matched '{pattern}'"
-            )
+            return False, (f"Configuration leak attempt: pattern matched '{pattern}'")
 
     return True, None
 
@@ -124,8 +119,7 @@ def validate_input_detailed(question: str) -> dict:
                 f"Input exceeds maximum length of {MAX_INPUT_LENGTH} "
                 f"characters (got {len(question)})"
             ),
-            "checks": checks
-            + [{"check": "length_limit", "passed": False}],
+            "checks": checks + [{"check": "length_limit", "passed": False}],
         }
     checks.append({"check": "length_limit", "passed": True})
 

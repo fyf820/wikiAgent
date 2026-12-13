@@ -6,7 +6,6 @@ checks.
 """
 
 import re
-from typing import Optional, Tuple
 
 # Maximum output length for agent answers
 MAX_OUTPUT_LENGTH = 5000
@@ -42,7 +41,7 @@ _OWASP_PATTERNS = [
 ]
 
 
-def validate_output(answer: str) -> Tuple[bool, Optional[str]]:
+def validate_output(answer: str) -> tuple[bool, str | None]:
     """Validate a synthesized answer before returning it to the user.
 
     Checks for:
@@ -70,16 +69,12 @@ def validate_output(answer: str) -> Tuple[bool, Optional[str]]:
     # Check PII / secret patterns
     for pattern, label in _PII_PATTERNS:
         if re.search(pattern, answer, re.IGNORECASE):
-            return False, (
-                f"PII/secret leak detected: {label} found in output"
-            )
+            return False, (f"PII/secret leak detected: {label} found in output")
 
     # Check OWASP LLM Top 10 patterns
     for pattern, label in _OWASP_PATTERNS:
         if re.search(pattern, answer, re.IGNORECASE):
-            return False, (
-                f"OWASP LLM Top 10 violation: {label} detected in output"
-            )
+            return False, (f"OWASP LLM Top 10 violation: {label} detected in output")
 
     return True, None
 
@@ -112,8 +107,7 @@ def validate_output_detailed(answer: str) -> dict:
                 f"Output exceeds maximum length of {MAX_OUTPUT_LENGTH} "
                 f"characters (got {len(answer)})"
             ),
-            "checks": checks
-            + [{"check": "length_limit", "passed": False}],
+            "checks": checks + [{"check": "length_limit", "passed": False}],
         }
     checks.append({"check": "length_limit", "passed": True})
 

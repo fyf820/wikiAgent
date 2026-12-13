@@ -11,13 +11,14 @@ guardrails. Guardrails are applied:
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any
+
+from src.guardrails.input import validate_input
+from src.guardrails.output import validate_output
+from src.tracing import trace_node
 
 from .state import AgentState
 from .tools import WikiRagMCPClient
-from src.guardrails.input import validate_input, validate_input_detailed
-from src.guardrails.output import validate_output, validate_output_detailed
-from src.tracing import trace_node
 
 
 def _ensure_tracing() -> None:
@@ -64,14 +65,15 @@ def _get_mcp_client() -> WikiRagMCPClient:
 # LLM helpers (lazy imports so module imports without langchain packages)
 # ---------------------------------------------------------------------------
 
+
 def _llm_think(
     question: str,
-    thoughts: List[str],
-    observations: List[str],
-    eval_score: Optional[float],
+    thoughts: list[str],
+    observations: list[str],
+    eval_score: float | None,
     eval_baseline: float,
     iteration: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Call an LLM to decide the next Think action.
 
     Returns a dict with keys:
@@ -84,7 +86,11 @@ def _llm_think(
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
 
     # Build the prompt
-    obs_summary = "\n".join(f"- {o[:200]}" for o in observations[-5:]) if observations else "(none yet)"
+    obs_summary = (
+        "\n".join(f"- {o[:200]}" for o in observations[-5:])
+        if observations
+        else "(none yet)"
+    )
     prompt = f"""You are a research agent running a Think → Act → Observe cycle.
 
 Question: {question}
@@ -95,7 +101,7 @@ Previous thoughts:
 Previous observations:
 {obs_summary}
 
-Eval score: {eval_score if eval_score is not None else 'N/A'} (baseline: {eval_baseline})
+Eval score: {eval_score if eval_score is not None else "N/A"} (baseline: {eval_baseline})
 Iteration: {iteration}
 
 Decide what to do next:
@@ -128,7 +134,12 @@ Respond with valid JSON only:
     except Exception as exc:  # noqa: BLE001
         # Fall back to rule-based on any LLM failure
         return _rule_based_think(
-            question, thoughts, observations, eval_score, eval_baseline, iteration,
+            question,
+            thoughts,
+            observations,
+            eval_score,
+            eval_baseline,
+            iteration,
             fallback_reason=str(exc),
         )
 
@@ -181,7 +192,9 @@ def _anthropic_chat(model: str, prompt: str, temperature: float) -> str:
     try:
         import anthropic
     except ImportError as exc:
-        raise ImportError("anthropic package not installed. pip install anthropic") from exc
+        raise ImportError(
+            "anthropic package not installed. pip install anthropic"
+        ) from exc
 
     api_key = os.getenv("LLM_API_KEY")
     if not api_key:
@@ -194,21 +207,24 @@ def _anthropic_chat(model: str, prompt: str, temperature: float) -> str:
         temperature=temperature,
         messages=[{"role": "user", "content": prompt}],
     )
-    return resp.content[0].text if resp.content else ""
+    content = resp.content[0] if resp.content else None
+    if content is not None and hasattr(content, "text"):
+        return content.text  # type: ignore[attr-defined]
+    return ""
 
 
 def _rule_based_think(
     question: str,
-    thoughts: List[str],
-    observations: List[str],
-    eval_score: Optional[float],
+    thoughts: list[str],
+    observations: list[str],
+    eval_score: float | None,
     eval_baseline: float,
     iteration: int,
-    fallback_reason: Optional[str] = None,
-) -> Dict[str, Any]:
+    fallback_reason: str | None = None,
+) -> dict[str, Any]:
     """Rule-based Think decision (fallback when LLM is disabled or fails)."""
     is_complete = False
-    planned_action: Optional[Dict[str, Any]] = None
+    planned_action: dict[str, Any] | None = None
 
     if not observations:
         thought = (
@@ -252,6 +268,7 @@ def _rule_based_think(
 # ---------------------------------------------------------------------------
 # Nodes
 # ---------------------------------------------------------------------------
+
 
 @trace_node("think")
 async def think_node(state: AgentState) -> AgentState:
@@ -355,6 +372,7 @@ async def act_node(state: AgentState) -> AgentState:
 
     try:
         async with client:
+            result: Any
             if tool_name == "search_docs":
                 result = await client.search_docs(
                     query=tool_args.get("query", ""),
@@ -478,7 +496,7 @@ def _compute_eval_score(observation: str, question: str) -> float:
     return score
 
 
-def _question_words(question: str) -> List[str]:
+def _question_words(question: str) -> list[str]:
     """Extract lowercase words from the question for keyword overlap scoring."""
     return [w for w in re.split(r"\W+", question.lower()) if w]
 
@@ -498,7 +516,7 @@ async def verify_node(state: AgentState) -> AgentState:
         Updated state with only verified citations in verified_citations.
     """
     citations = state.get("citations", [])
-    verified: List[Dict[str, Any]] = []
+    verified: list[dict[str, Any]] = []
 
     client = _get_mcp_client()
 
@@ -510,13 +528,13 @@ async def verify_node(state: AgentState) -> AgentState:
                     try:
                         await client.get_doc(doc_id=doc_id)
                         verified.append({**citation, "verification_status": "verified"})
-                    except Exception:
+                    except Exception:  # noqa: S110, BLE001
                         # Doc not found or unreachable — skip this citation
                         pass
                 else:
                     # No doc_id to verify — include but mark as unverifiable
                     verified.append({**citation, "verification_status": "unverifiable"})
-    except Exception:
+    except Exception:  # noqa: S110, BLE001
         # If the client itself fails, return whatever we have
         pass
 
@@ -550,7 +568,9 @@ async def answer_node(state: AgentState) -> AgentState:
 
     # --- Synthesize answer ---
     if _use_llm():
-        final_answer = _llm_answer(question, observations, verified_citations, eval_score)
+        final_answer = _llm_answer(
+            question, observations, verified_citations, eval_score
+        )
     else:
         final_answer = _rule_based_answer(
             question, observations, verified_citations, eval_score
@@ -580,28 +600,42 @@ async def answer_node(state: AgentState) -> AgentState:
 
 def _llm_answer(
     question: str,
-    observations: List[str],
-    verified_citations: List[Dict[str, Any]],
-    eval_score: Optional[float],
+    observations: list[str],
+    verified_citations: list[dict[str, Any]],
+    eval_score: float | None,
 ) -> str:
     """Call an LLM to synthesize the final answer from observations and citations."""
     provider = os.getenv("LLM_PROVIDER", "ollama")
     model = os.getenv("LLM_MODEL", "qwen2.5:7b")
     temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
 
-    obs_text = "\n".join(f"- {o[:300]}" for o in observations) if observations else "(none)"
+    obs_text = (
+        "\n".join(f"- {o[:300]}" for o in observations) if observations else "(none)"
+    )
 
-    truly_verified = [c for c in verified_citations if c.get("verification_status") == "verified"]
-    unverifiable = [c for c in verified_citations if c.get("verification_status") == "unverifiable"]
+    truly_verified = [
+        c for c in verified_citations if c.get("verification_status") == "verified"
+    ]
+    unverifiable = [
+        c for c in verified_citations if c.get("verification_status") == "unverifiable"
+    ]
 
-    verified_text = "\n".join(
-        f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]}"
-        for c in truly_verified
-    ) if truly_verified else "(none)"
-    unverified_text = "\n".join(
-        f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]} (unverifiable)"
-        for c in unverifiable
-    ) if unverifiable else "(none)"
+    verified_text = (
+        "\n".join(
+            f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]}"
+            for c in truly_verified
+        )
+        if truly_verified
+        else "(none)"
+    )
+    unverified_text = (
+        "\n".join(
+            f"- [{c.get('doc_id', 'unknown')}] {c.get('snippet', '')[:150]} (unverifiable)"
+            for c in unverifiable
+        )
+        if unverifiable
+        else "(none)"
+    )
 
     prompt = f"""You are a research assistant. Synthesize a final answer to the user's question using only the provided observations and verified citations.
 
@@ -616,7 +650,7 @@ Verified citations:
 Unverifiable citations (no doc_id, could not be confirmed):
 {unverified_text}
 
-Evidence quality score: {eval_score if eval_score is not None else 'N/A'}
+Evidence quality score: {eval_score if eval_score is not None else "N/A"}
 
 Instructions:
 - Answer the question directly using only the provided evidence.
@@ -639,17 +673,20 @@ Answer:"""
     except Exception as exc:  # noqa: BLE001
         # Fall back to rule-based answer on any LLM failure
         return _rule_based_answer(
-            question, observations, verified_citations, eval_score,
+            question,
+            observations,
+            verified_citations,
+            eval_score,
             fallback_reason=str(exc),
         )
 
 
 def _rule_based_answer(
     question: str,
-    observations: List[str],
-    verified_citations: List[Dict[str, Any]],
-    eval_score: Optional[float],
-    fallback_reason: Optional[str] = None,
+    observations: list[str],
+    verified_citations: list[dict[str, Any]],
+    eval_score: float | None,
+    fallback_reason: str | None = None,
 ) -> str:
     """Rule-based answer synthesis (fallback when LLM is disabled or fails)."""
     answer_parts = [f"Research answer for: {question}"]
@@ -661,15 +698,23 @@ def _rule_based_answer(
         answer_parts.append(f"Synthesized from {len(observations)} observation(s).")
 
     if verified_citations:
-        truly_verified = [c for c in verified_citations if c.get("verification_status") == "verified"]
-        unverifiable = [c for c in verified_citations if c.get("verification_status") == "unverifiable"]
+        truly_verified = [
+            c for c in verified_citations if c.get("verification_status") == "verified"
+        ]
+        unverifiable = [
+            c
+            for c in verified_citations
+            if c.get("verification_status") == "unverifiable"
+        ]
 
         if truly_verified:
             citation_ids = [c.get("doc_id", "unknown") for c in truly_verified]
             answer_parts.append(f"Verified sources: {', '.join(citation_ids)}.")
         if unverifiable:
             unverifiable_ids = [c.get("doc_id", "unknown") for c in unverifiable]
-            answer_parts.append(f"Unverifiable sources (no doc_id): {', '.join(unverifiable_ids)}.")
+            answer_parts.append(
+                f"Unverifiable sources (no doc_id): {', '.join(unverifiable_ids)}."
+            )
     else:
         answer_parts.append("No verified citations available.")
 
@@ -710,23 +755,18 @@ def verify_trajectory(state: AgentState) -> bool:
             return False
 
     # Build (tool, args) signature list for cycle detection
-    call_signatures = [
-        (a.get("tool"), str(a.get("args", {})))
-        for a in actions
-    ]
+    call_signatures = [(a.get("tool"), str(a.get("args", {}))) for a in actions]
 
     # Check for consecutive circular calls (tool1 → tool1)
-    if len(call_signatures) >= 2:
-        if call_signatures[-1] == call_signatures[-2]:
-            return False
+    if len(call_signatures) >= 2 and call_signatures[-1] == call_signatures[-2]:
+        return False
 
     # Check for alternating cycles of length 2 (tool1 → tool2 → tool1 → tool2...)
-    if len(call_signatures) >= 4:
-        if (
-            call_signatures[-1] == call_signatures[-3]
-            and call_signatures[-2] == call_signatures[-4]
-        ):
-            return False
+    if len(call_signatures) >= 4 and (
+        call_signatures[-1] == call_signatures[-3]
+        and call_signatures[-2] == call_signatures[-4]
+    ):
+        return False
 
     # Check for any tool+args repeated 3+ times total
     if len(call_signatures) >= 3:

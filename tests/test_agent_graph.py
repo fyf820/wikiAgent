@@ -1,10 +1,8 @@
 """Tests for the LangGraph TAO cycle: trajectory validation and tool correctness."""
 
-import pytest
-
-from src.agent.state import AgentState
-from src.agent.graph import build_graph, route_think, route_observe
+from src.agent.graph import build_graph, route_observe, route_think
 from src.agent.nodes import verify_trajectory
+from src.agent.state import AgentState
 
 
 def _make_state(**overrides) -> AgentState:

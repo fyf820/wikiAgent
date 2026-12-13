@@ -8,7 +8,7 @@ with retry/backoff and circuit-breaker behavior for server downtime.
 
 import asyncio
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from fastmcp import Client
 from fastmcp.client import StdioTransport, StreamableHttpTransport
@@ -26,13 +26,16 @@ class CircuitBreaker:
         self.recovery_timeout_s = recovery_timeout_s
         self._failures = 0
         self._state = "closed"  # closed | open | half_open
-        self._opened_at: Optional[float] = None
+        self._opened_at: float | None = None
 
     @property
     def state(self) -> str:
-        if self._state == "open" and self._opened_at is not None:
-            if time.monotonic() - self._opened_at >= self.recovery_timeout_s:
-                self._state = "half_open"
+        if (
+            self._state == "open"
+            and self._opened_at is not None
+            and time.monotonic() - self._opened_at >= self.recovery_timeout_s
+        ):
+            self._state = "half_open"
         return self._state
 
     def record_success(self) -> None:
@@ -64,9 +67,9 @@ class WikiRagMCPClient:
     def __init__(
         self,
         transport: str = "stdio",
-        command: Optional[str] = None,
-        args: Optional[List[str]] = None,
-        url: Optional[str] = None,
+        command: str | None = None,
+        args: list[str] | None = None,
+        url: str | None = None,
         timeout_s: int = 30,
         max_retries: int = 3,
         base_backoff_s: float = 1.0,
@@ -82,18 +85,20 @@ class WikiRagMCPClient:
         self.max_retries = max_retries
         self.base_backoff_s = base_backoff_s
 
-        self._client: Optional[Client] = None
+        self._client: Client | None = None
         self._circuit = CircuitBreaker()
         self._connected = False
 
     def _build_client(self) -> Client:
         """Construct a FastMCP Client based on transport mode."""
         if self.transport == "stdio":
-            transport = StdioTransport(
+            assert self.command is not None, "command required for stdio transport"
+            transport: Any = StdioTransport(
                 command=self.command,
-                args=self.args,
+                args=self.args or [],
             )
         else:
+            assert self.url is not None, "url required for streamable_http transport"
             transport = StreamableHttpTransport(url=self.url)
         return Client(transport=transport)
 
@@ -112,7 +117,7 @@ class WikiRagMCPClient:
             self._connected = False
             self._client = None
 
-    async def __aenter__(self) -> "WikiRagMCPClient":
+    async def __aenter__(self) -> "WikiRagMCPClient":  # noqa: PYI034
         await self.connect()
         return self
 
@@ -122,7 +127,7 @@ class WikiRagMCPClient:
     async def _call_with_retry(
         self,
         tool_name: str,
-        arguments: Dict[str, Any],
+        arguments: dict[str, Any],
     ) -> Any:
         """Call an MCP tool with retry/backoff and circuit breaker.
 
@@ -137,14 +142,13 @@ class WikiRagMCPClient:
             RuntimeError: If the circuit breaker is open or all retries fail.
         """
         if not self._circuit.allow_request():
-            raise RuntimeError(
-                f"Circuit breaker is open; refusing call to {tool_name}"
-            )
+            raise RuntimeError(f"Circuit breaker is open; refusing call to {tool_name}")
 
         if self._client is None:
             await self.connect()
+        assert self._client is not None
 
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
             try:
                 result = await asyncio.wait_for(
@@ -168,7 +172,7 @@ class WikiRagMCPClient:
         self,
         query: str,
         top_k: int = 5,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Search the knowledge base with hybrid retrieval.
 
         Args:
@@ -184,7 +188,7 @@ class WikiRagMCPClient:
         )
         return result
 
-    async def get_doc(self, doc_id: str) -> Dict[str, Any]:
+    async def get_doc(self, doc_id: str) -> dict[str, Any]:
         """Retrieve a full document by ID with chunk metadata.
 
         Args:
@@ -199,7 +203,7 @@ class WikiRagMCPClient:
         )
         return result
 
-    async def list_collections(self) -> List[str]:
+    async def list_collections(self) -> list[str]:
         """Discover available indexes/collections.
 
         Returns:
