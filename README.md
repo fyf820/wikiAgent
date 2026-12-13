@@ -7,7 +7,10 @@ to complex research questions.
 
 ## Project Status
 
-Planned — architecture template only. No runtime implementation yet.
+Implemented. The TAO cycle, guardrails, tracing, and MCP client are in place and
+covered by the test suite (`pytest -q` → 47 passed). The `chat_ollama.py` CLI
+runs the full think → act → observe → verify → answer loop against a live
+`wikiRag` MCP server and a local Ollama model.
 
 ## Repository Structure
 
@@ -60,6 +63,38 @@ wikiAgent/
    ```
 
 3. Ensure the `wikiRag` MCP server is running locally (stdio or Streamable HTTP).
+
+   Start it from the `ragAgent` checkout with **its own `src` first on
+   `PYTHONPATH`**. This matters: if `researchAgent` is also installed in
+   editable mode, an unrelated top-level `tracing` package can shadow
+   `ragAgent`'s and the server crashes with
+   `ImportError: cannot import name 'get_langfuse' from 'tracing'`.
+
+   ```powershell
+   cd C:\Users\fyf08\OneDrive\Desktop\CODE\ragAgent
+   $env:PYTHONPATH = "$PWD\src"
+   $env:HF_HUB_OFFLINE = "1"   # if the embedding model is already cached
+   py -3.12 -m src.mcp_server.server --transport http --host 127.0.0.1 --port 8000
+   ```
+
+   A `GET /mcp` returning `406` is normal (the endpoint speaks JSON-RPC over
+   `POST`); `POST /mcp` should return `200`.
+
+## Running the agent
+
+With the `wikiRag` server on `http://localhost:8000/mcp` and Ollama serving
+`qwen2.5:7b` on `http://localhost:11434`:
+
+```powershell
+cd C:\Users\fyf08\OneDrive\Desktop\CODE\wikiAgent
+$env:PYTHONPATH = "src"
+py -3.12 chat_ollama.py
+```
+
+Then type any question. The CLI prints the grounded answer, real retrieved
+document ids, the eval score, and each verified citation. `EVAL_BASELINE`
+controls the evidence-quality threshold (default `0.10`; raise it, e.g.
+`$env:EVAL_BASELINE = "0.6"`, to force re-search on weak evidence).
 
 ## Implementation Phases
 
