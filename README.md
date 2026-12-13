@@ -95,6 +95,9 @@ Then type any question. The CLI prints the grounded answer, real retrieved
 document ids, the eval score, and each verified citation. `EVAL_BASELINE`
 controls the evidence-quality threshold (default `0.60`; lower it, e.g.
 `$env:EVAL_BASELINE = "0.1"`, to accept weaker evidence and answer sooner).
+If the evidence never clears the baseline (repeated query, max iterations, or
+no verifiable citations), the agent stops and returns an explicit
+"not enough information to answer" message instead of `None` or a guess.
 
 ## Implementation Phases
 

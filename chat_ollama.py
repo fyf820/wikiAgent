@@ -430,6 +430,27 @@ Answer:"""
     }
 
 
+def _insufficient_evidence_answer(question: str, eval_score, baseline) -> str:
+    """Build a clear abstention used when the agent stops below the baseline.
+
+    This keeps the CLI from returning ``None`` when the TAO loop ends because
+    the evidence never cleared ``eval_baseline`` (repeated query, max
+    iterations, or no verifiable citations).
+    """
+    if eval_score is None:
+        detail = "no usable evidence was retrieved"
+    else:
+        detail = (
+            f"the retrieved evidence scored {eval_score:.3f}, below the "
+            f"required baseline of {baseline:.2f}"
+        )
+    return (
+        f'I don\'t have enough information to answer "{question}". '
+        f"The available evidence is insufficient ({detail}), "
+        f"so I won't guess."
+    )
+
+
 async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient) -> dict:
     """Run the full TAO cycle."""
     graph = build_graph()
@@ -466,7 +487,7 @@ async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient)
     for i in range(10):
         state = await think_node(state, mcp_client, llm)
 
-        # Check for circular/disallowed tool-call trajectory
+        # Circular/repeated trajectory means more searching will not help.
         if not verify_trajectory(state):
             state["is_complete"] = True
             break
@@ -486,8 +507,17 @@ async def run_agent(question: str, mcp_client: RealMCPClient, llm: OllamaClient)
 
         if state.get("iteration", 0) >= 10:
             state["is_complete"] = True
-            state = await answer_node(state, llm)
             break
+
+    # Never return a null answer. If the loop stopped without one (repeated
+    # query, max iterations, or evidence still below baseline), abstain clearly.
+    if not state.get("final_answer"):
+        state["is_complete"] = True
+        state["final_answer"] = _insufficient_evidence_answer(
+            question,
+            state.get("eval_score"),
+            state.get("eval_baseline", 0.60),
+        )
 
     return state
 
