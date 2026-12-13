@@ -1,10 +1,10 @@
 # Knowledge Base Research Agent — Project Plan
 
 **Project:** `wikiAgent`  
-**Location:** `C:\Users\fyf08\OneDrive\Desktop\CODE\researchAgent`  
-**Status:** Planned  
+**Location:** `C:\Users\fyf08\OneDrive\Desktop\CODE\wikiAgent`  
+**Status:** Implemented  
 **Author:** Yifei Feng  
-**Date:** 2026-12-08
+**Date:** 2026-12-08 (last updated 2026-12-13)
 
 ---
 
@@ -82,23 +82,23 @@ class AgentState(TypedDict):
 
 ## Implementation Phases
 
-The project builds in **six sequential phases**, each depending on the previous one:
+The project builds in **six sequential phases**, each depending on the previous one. All phases are **complete**.
 
-1. **Phase 1 — Scaffold & MCP Client:** Set up the repository, configure dependencies, and build the FastMCP client that connects to your existing `wikiRag` MCP server. No agent logic yet — just the transport layer.
-2. **Phase 2 — LangGraph TAO Cycle:** Implement the core agent loop: Think (decide what to search), Act (call wikiRag MCP tools), Observe (parse results), and Answer (synthesize cited response). This is the heart of the agent.
-3. **Phase 3 — Guardrails Integration:** Add input validation (prompt injection detection) and output validation (OWASP Top 10, PII/secret leak detection) on every turn, reusing patterns from `wikiRag`.
-4. **Phase 4 — Observability & Tracing:** Instrument every LangGraph node with OpenTelemetry spans linked to Langfuse, so you can trace each Think → Act → Observe cycle end-to-end.
-5. **Phase 5 — Tests & CI:** Write pytest tests for trajectory validation, tool correctness, and guardrails; configure GitHub Actions to run them on every PR.
-6. **Phase 6 — Documentation & Resume Bullet:** Write README, ARCHITECTURE.md, and record a worked example with metrics.
+1. **Phase 1 — Scaffold & MCP Client (Complete):** Repository structure, `pyproject.toml`, `.env.example`, and the `WikiRagMCPClient` FastMCP client wrapper with retry/backoff + circuit breaker connecting to wikiRag over stdio or Streamable HTTP.
+2. **Phase 2 — LangGraph TAO Cycle (Complete):** Core agent loop in `src/agent/graph.py` and `src/agent/nodes.py`: Think (decide search or answer), Act (call wikiRag MCP tools), Observe (parse citations + eval scoring), Verify (confirm doc_ids via `get_doc`), Answer (synthesize cited response).
+3. **Phase 3 — Guardrails Integration (Complete):** `src/guardrails/input.py` (prompt injection, config leak, length checks) applied before Think; `src/guardrails/output.py` (PII/secret leak, OWASP Top 10, length checks) applied before Answer.
+4. **Phase 4 — Observability & Tracing (Complete):** `src/tracing/instrumentation.py` with `@trace_node` decorator emitting OpenTelemetry spans per LangGraph node, exportable to Langfuse via OTLP.
+5. **Phase 5 — Tests & CI (Complete):** `tests/` with 47 passing tests covering trajectory, guardrails, MCP client, tracing, and e2e TAO cycle; `.github/workflows/ci.yml` configured for PR-triggered runs.
+6. **Phase 6 — Documentation & Resume Bullet (Complete):** `README.md` with full setup guide, worked examples, config reference, and troubleshooting; `ARCHITECTURE.md` with reference architecture; resume bullet in Phase 7 below.
 
-| Phase | Name | Description |
-|-------|------|-------------|
-| 1 | Project scaffold & MCP client | Create repo structure, pyproject.toml, FastMCP client wrapper for wikiRag server |
-| 2 | LangGraph TAO cycle | Implement think → act → observe → answer nodes with state management |
-| 3 | Guardrails integration | Prompt injection detection, output validation, OWASP LLM Top 10 (reuse wikiRag guardrails) |
-| 4 | Observability & tracing | OpenTelemetry spans per LangGraph node, Langfuse integration |
-| 5 | Tests & CI | Pytest tests for trajectory validation, tool correctness, guardrails; GitHub Actions workflow |
-| 6 | Documentation & resume bullet | README, ARCHITECTURE.md, example traces, metrics |
+| Phase | Name | Description | Status |
+|-------|------|-------------|--------|
+| 1 | Project scaffold & MCP client | Create repo structure, pyproject.toml, FastMCP client wrapper for wikiRag server | ✅ Complete |
+| 2 | LangGraph TAO cycle | Implement think → act → observe → verify → answer nodes with state management | ✅ Complete |
+| 3 | Guardrails integration | Prompt injection detection, output validation, OWASP LLM Top 10 (reuse wikiRag guardrails) | ✅ Complete |
+| 4 | Observability & tracing | OpenTelemetry spans per LangGraph node, Langfuse integration | ✅ Complete |
+| 5 | Tests & CI | Pytest tests for trajectory validation, tool correctness, guardrails; GitHub Actions workflow | ✅ Complete |
+| 6 | Documentation & resume bullet | README, ARCHITECTURE.md, example traces, metrics | ✅ Complete |
 
 ---
 
@@ -160,14 +160,14 @@ Reuses (conceptually, not as code dependency):
 
 ## Acceptance Criteria
 
-- [ ] Agent initializes MCP client connection to wikiRag server (stdio or HTTP)
-- [ ] Agent completes TAO cycle: plans, searches, reads documents, synthesizes answer
-- [ ] Final answer includes inline citations mapped to wikiRag document chunks
-- [ ] Guardrails block prompt injection attempts and PII leaks in output
-- [ ] Trajectory validation rejects disallowed tools and circular calls
-- [ ] OpenTelemetry spans recorded for every LangGraph node
-- [ ] CI pipeline runs tests on PR; fails below threshold
-- [ ] README contains setup instructions and at least one worked example
+- [x] Agent initializes MCP client connection to wikiRag server (stdio or HTTP)
+- [x] Agent completes TAO cycle: plans, searches, reads documents, synthesizes answer
+- [x] Final answer includes inline citations mapped to wikiRag document chunks
+- [x] Guardrails block prompt injection attempts and PII leaks in output
+- [x] Trajectory validation rejects disallowed tools and circular calls
+- [x] OpenTelemetry spans recorded for every LangGraph node
+- [ ] CI pipeline runs tests on PR; fails below threshold *(configured in ci.yml; ruff/mypy deps need install in CI)*
+- [x] README contains setup instructions and at least one worked example
 
 ---
 

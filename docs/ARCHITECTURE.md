@@ -1,20 +1,19 @@
-# wikiAgent — Setup Architecture
+# wikiAgent — Architecture
 
-> Template for implementing the LangGraph-based Knowledge Base Research Agent described in `PROJECT_PLAN.md`.
-> This document is the **setup blueprint**. It defines repo layout, environment configuration, component
-> boundaries, and the phased implementation roadmap. No runtime code is implemented here — only the structure
-> into which the Phase 1–6 code will later be placed.
+> Reference architecture for the LangGraph-based Knowledge Base Research Agent described in `PROJECT_PLAN.md`.
+> All six phases (scaffold, TAO cycle, guardrails, observability, tests, docs) are implemented.
+> The agent runs end-to-end against the wikiRag MCP server and a local Ollama model.
 
 ---
 
 ## 1. Project Overview
 
 **Project:** `wikiAgent`  
-**Location:** `C:\Users\fyf08\OneDrive\Desktop\CODE\researchAgent` (per `PROJECT_PLAN.md`)  
-**Status:** Planned — architecture template only  
+**Location:** `C:\Users\fyf08\OneDrive\Desktop\CODE\wikiAgent`  
+**Status:** Implemented (all 6 phases complete)  
 **Primary language:** Python  
 **Author:** Yifei Feng  
-**Date:** 2026-12-08
+**Date:** 2026-12-08 (last updated 2026-12-13)
 
 ### Goal
 
@@ -68,50 +67,55 @@ Build a LangGraph-based research agent that orchestrates the `wikiRag` MCP serve
 
 ### TAO Cycle
 
-| Phase | What Happens | LangGraph Node | Implementation placeholder |
-|-------|-------------|----------------|---------------------------|
-| **Think** | LLM reads state (question + previous observations), decides what to search for next or whether to answer | `think_node` | `src/agent/nodes.py` — `think_node` |
-| **Act** | Calls wikiRag MCP tool (`search_docs`, `get_doc`, `list_collections`) | `act_node` | `src/agent/nodes.py` — `act_node` |
-| **Observe** | Parses tool result, adds to state, checks completeness. Branches when: (a) `search_docs` returns empty, or (b) the eval score on retrieved evidence falls below the baseline threshold → re-formulate query (loop to Think), answer "no results / insufficient evidence" (go to Answer), or **ask user for more information** (human-in-the-loop interrupt) | `observe_node` | `src/agent/nodes.py` — `observe_node` |
-| **Answer** | Generates final cited response, runs output guardrails | `answer_node` | `src/agent/nodes.py` — `answer_node` |
-
-> **Note on "ask user for more information":** The re-formulate and "no results / insufficient evidence" branches work inside the normal TAO loop (no user needed). The ask-user branch — whether triggered by empty results or by a sub-baseline eval score — requires LangGraph's **interrupt / break-point** mechanism so the graph can pause, wait for user input, then resume. That is deferred to a post-MVP enhancement (see Later Work) so Phase 2 ships the core loop first. A state field such as `eval_score: float | None` and `eval_baseline: float` should be added to `AgentState` when this is implemented.
+| Phase | What Happens | LangGraph Node | Implementation |
+|-------|-------------|----------------|----------------|
+| **Think** | LLM reads state (question + previous observations), decides what to search for next or whether to answer | `think_node` | `src/agent/nodes.py` — `think_node` (LLM via Ollama/OpenAI/Anthropic, or rule-based fallback via `USE_LLM`) |
+| **Act** | Calls wikiRag MCP tool (`search_docs`, `get_doc`, `list_collections`) | `act_node` | `src/agent/nodes.py` — `act_node` (FastMCP client with retry/backoff + circuit breaker) |
+| **Observe** | Parses tool result into citations, computes eval score, branches: below baseline → re-formulate (Think); no citations → re-formulate; sufficient → Verify | `observe_node` | `src/agent/nodes.py` — `observe_node` (real doc_id citation parsing + heuristic eval scoring) |
+| **Verify** | Confirms cited `doc_id`s exist via `get_doc` before final answer | `verify_node` | `src/agent/nodes.py` — `verify_node` (MCP `isError` treated as failure; unverified citations dropped) |
+| **Answer** | Generates final cited response, runs output guardrails | `answer_node` | `src/agent/nodes.py` — `answer_node` (LLM or rule-based synthesis + output guardrails) |
 
 ### State Schema
 
 ```python
-# Template location: src/agent/state.py
-# from typing import TypedDict, Optional
-#
-# class AgentState(TypedDict):
-#     question: str
-#     thoughts: list[str]
-#     actions: list[dict]
-#     observations: list[str]
-#     citations: list[dict]
-#     final_answer: Optional[str]
-#     iteration: int          # max 10 to prevent infinite loops
-#     is_complete: bool
-#     eval_score: Optional[float]     # quality score of retrieved evidence
-#     eval_baseline: float            # threshold below which to ask user / re-formulate
-#     error: Optional[str]            # last MCP or LLM error message
-#     retry_count: int                # consecutive failure counter for circuit breaker
-#     verified_citations: list[dict]  # citations that passed verification
+# Location: src/agent/state.py
+from typing import TypedDict, Optional, List
+
+
+class AgentState(TypedDict):
+    question: str
+    thoughts: List[str]
+    actions: List[dict]
+    observations: List[str]
+    citations: List[dict]
+    final_answer: Optional[str]
+    iteration: int          # max MAX_ITERATIONS to prevent infinite loops
+    is_complete: bool
+    eval_score: Optional[float]     # quality score of retrieved evidence
+    eval_baseline: float            # threshold below which to re-formulate
+    error: Optional[str]            # last MCP or LLM error message
+    retry_count: int                # consecutive failure counter for circuit breaker
+    verified_citations: List[dict]  # citations that passed verification
+    # Guardrails fields
+    input_valid: bool
+    input_reason: Optional[str]
+    output_valid: Optional[bool]
+    output_reason: Optional[str]
+    guardrail_blocks: int
 ```
 
 ---
 
 ## 3. Component Architecture
 
-| Component | Responsibility | Owner / file template | Depends on |
-|-----------|---------------|----------------------|------------|
+| Component | Responsibility | Owner / file | Depends on |
+|-----------|---------------|--------------|------------|
 | MCP client wrapper | Connects to wikiRag server; exposes `search_docs`, `get_doc`, `list_collections` as callable tools. Includes retry/backoff + circuit breaker for server downtime | `src/agent/tools.py` | wikiRag MCP server (existing) |
-| LangGraph graph | Wires TAO nodes into a state machine with conditional edges (think → act/answer, act → observe, observe → think/answer/verify) | `src/agent/graph.py` | `src/agent/nodes.py`, `src/agent/state.py` |
-| Agent nodes | `think`, `act`, `observe`, `answer` implementations; `verify_trajectory` trajectory validation | `src/agent/nodes.py` | `src/agent/tools.py`, `src/guardrails/`, `src/tracing/` |
-| Citation verification | Verifies cited `doc_id`s exist and chunks are attributable before final answer | `src/agent/nodes.py` — `verify_node` (or inside `answer_node`) | `src/agent/tools.py` |
+| LangGraph graph | Wires TAO nodes into a state machine with conditional edges (think → act/answer, act → observe, observe → think/verify/answer) | `src/agent/graph.py` | `src/agent/nodes.py`, `src/agent/state.py` |
+| Agent nodes | `think`, `act`, `observe`, `verify`, `answer` implementations; `verify_trajectory` trajectory validation | `src/agent/nodes.py` | `src/agent/tools.py`, `src/guardrails/`, `src/tracing/` |
+| Citation verification | Verifies cited `doc_id`s exist and chunks are attributable before final answer | `src/agent/nodes.py` — `verify_node` | `src/agent/tools.py` |
 | Guardrails | Prompt injection detection (input), OWASP Top 10 + PII/secret leak detection (output) | `src/guardrails/__init__.py` | Reuses patterns from `wikiRag/src/guardrails/` |
 | Tracing | OpenTelemetry span setup per LangGraph node, exported to Langfuse | `src/tracing/__init__.py` | Reuses patterns from `wikiRag/src/tracing/` |
-| Structured logging | Local debug logging separate from OTel spans; configurable log level | `src/logging_config.py` (optional) | — |
 | Config / env | Runtime configuration (MCP transport, Langfuse keys, model settings, eval baseline, top_k) | `.env`, `pyproject.toml` | — |
 | Tests | Trajectory validation, tool correctness, guardrails, MCP client connection | `tests/` | All source components |
 | CI | GitHub Actions workflow running tests on PR | `.github/workflows/ci.yml` | `tests/` |
@@ -156,14 +160,14 @@ Source: `C:\Users\fyf08\OneDrive\Desktop\CODE\ragAgent\evals\baseline_scores.jso
 
 ## 4. Setup & Environment (Template)
 
-### 4.1 Prerequisites (to verify at Phase 1)
+### 4.1 Prerequisites (all met)
 
-- [ ] Python 3.10+
-- [ ] `wikiRag` MCP server running locally (stdio or Streamable HTTP endpoint known)
-- [ ] Langfuse account (for observability export) — optional but recommended
-- [ ] LLM provider API key (for the Think/Answer LLM calls)
+- [x] Python 3.12
+- [x] `wikiRag` MCP server running locally (Streamable HTTP endpoint at `http://localhost:8000/mcp`)
+- [x] Ollama running with `qwen2.5:7b` at `http://localhost:11434`
+- [x] Langfuse account (for observability export) — optional; tracing runs as no-op when not configured
 
-### 4.2 Repository structure template
+### 4.2 Repository structure (implemented)
 
 ```text
 wikiAgent/
@@ -171,14 +175,14 @@ wikiAgent/
 │   └── workflows/
 │       └── ci.yml                # Phase 5: PR-triggered test pipeline
 ├── .env.example                  # Copy to .env at setup; never commit real .env
-├── pyproject.toml                # Phase 1: dependencies + project metadata
-├── README.md                     # Phase 6: overview, setup, example Q&A
-├── ARCHITECTURE.md               # This file (Phase 6)
+├── pyproject.toml                # dependencies + project metadata
+├── README.md                     # overview, setup, example Q&A, troubleshooting
+├── ARCHITECTURE.md               # This file
 ├── src/
 │   ├── __init__.py
 │   ├── agent/
 │   │   ├── __init__.py
-│   │   ├── state.py              # AgentState TypedDict template
+│   │   ├── state.py              # AgentState TypedDict schema
 │   │   ├── graph.py              # LangGraph state machine (TAO cycle)
 │   │   ├── nodes.py              # think / act / observe / answer nodes
 │   │   └── tools.py              # FastMCP client wrappers for wikiRag
@@ -192,34 +196,45 @@ wikiAgent/
 └── tests/
     ├── __init__.py
     ├── test_agent_graph.py       # trajectory validation, tool-call correctness
-    ├── test_guardrails.py        # prompt injection, output validation
-    └── test_mcp_client.py        # wikiRag MCP client connection tests
+    ├── test_e2e_tao_cycle.py     # end-to-end TAO cycle tests
+    ├── test_guardrails.py        # prompt injection, output validation tests
+    ├── test_guardrail_integration.py
+    ├── test_mcp_client.py        # wikiRag MCP client connection tests
+    ├── test_tracing.py           # tracing tests
+    └── conftest.py
 ```
 
-### 4.3 Environment variables template (`.env.example`)
+### 4.3 Environment variables (`.env.example`)
 
 ```ini
 # MCP transport to wikiRag server
-WIKIRAG_MCP_TRANSPORT=stdio          # stdio | streamable_http
+WIKIRAG_MCP_TRANSPORT=streamable_http # stdio | streamable_http
 WIKIRAG_MCP_COMMAND=python           # for stdio: command to launch wikiRag server
-WIKIRAG_MCP_ARGS=-m wikiRag.server   # for stdio: args
+WIKIRAG_MCP_ARGS=-m src.mcp_server.server  # for stdio: args (run from ragAgent repo root)
 WIKIRAG_MCP_URL=http://localhost:8000/mcp  # for streamable_http
 
 # LLM
-LLM_PROVIDER=openai                  # or anthropic, etc.
-LLM_MODEL=gpt-4o-mini
-LLM_API_KEY=your-api-key-here
+LLM_PROVIDER=ollama                  # ollama | openai | anthropic
+LLM_MODEL=qwen2.5:7b                 # ollama: qwen2.5:7b | openai: gpt-4o-mini | anthropic: claude-3-haiku
+LLM_API_KEY=                         # only needed for openai/anthropic
+OLLAMA_HOST=http://localhost:11434   # ollama host (only for ollama provider)
+LLM_TEMPERATURE=0.2                  # Think / Answer LLM temperature
 
-# Observability (Langfuse + OpenTelemetry)
-LANGFUSE_PUBLIC_KEY=your-public-key
-LANGFUSE_SECRET_KEY=your-secret-key
-LANGFUSE_HOST=https://cloud.langfuse.com
-OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel
+# LLM usage mode
+USE_LLM=false                        # true = use LLM for Think/Answer; false = rule-based (default)
 
 # Agent limits
 MAX_ITERATIONS=10
-EVAL_BASELINE=0.60           # minimum eval score for retrieved evidence; below = ask user / re-formulate. Derived from ragAgent baseline (see Eval Baseline Source below); provisional, tune after Phase 2.
-SEARCH_TOP_K=5               # chunks returned per search_docs call
+EVAL_BASELINE=0.60                   # minimum eval score for retrieved evidence (derived from ragAgent baseline)
+SEARCH_TOP_K=5                       # chunks returned per search_docs call
+MCP_TIMEOUT_S=30                     # timeout per wikiRag MCP call
+
+# Observability (Langfuse + OpenTelemetry)
+OTEL_TRACING_ENABLED=false           # true to export spans
+OTEL_SERVICE_NAME=wikiAgent
+OTEL_EXPORTER_OTLP_ENDPOINT=
+OTEL_EXPORTER_OTLP_HEADERS=
+```
 LLM_TEMPERATURE=0.2          # Think / Answer LLM temperature
 MCP_TIMEOUT_S=30             # timeout per wikiRag MCP call
 ```
@@ -284,31 +299,31 @@ Phase 6 (docs + resume bullet)
 
 | Deliverable | Description | Phase | Status |
 |-------------|-------------|-------|--------|
-| `src/agent/graph.py` | LangGraph state machine (TAO cycle) | 2 | ⬜ Template only |
-| `src/agent/nodes.py` | think / act / observe / answer node implementations | 2 | ⬜ Template only |
-| `src/agent/tools.py` | MCP client wrappers calling wikiRag server | 1 | ⬜ Template only |
-| `src/agent/state.py` | `AgentState` TypedDict schema (incl. eval_score, eval_baseline, error, retry_count) | 2 | ⬜ Template only |
-| `src/guardrails/__init__.py` | Input/output validation, OWASP Top 10 checks | 3 | ⬜ Template only |
-| `src/tracing/__init__.py` | Langfuse/OpenTelemetry span setup | 4 | ⬜ Template only |
-| `tests/test_agent_graph.py` | Trajectory validation, tool-call correctness | 5 | ⬜ Template only |
-| `tests/test_guardrails.py` | Prompt injection, output validation tests | 5 | ⬜ Template only |
-| `tests/test_mcp_client.py` | wikiRag MCP client connection tests | 5 | ⬜ Template only |
-| `.github/workflows/ci.yml` | PR-triggered test pipeline | 5 | ⬜ Template only |
-| `README.md` | Project overview, setup, example Q&A | 6 | ⬜ Template only |
+| `src/agent/graph.py` | LangGraph state machine (TAO cycle) | 2 | ✅ Implemented |
+| `src/agent/nodes.py` | think / act / observe / verify / answer node implementations | 2 | ✅ Implemented |
+| `src/agent/tools.py` | MCP client wrappers calling wikiRag server | 1 | ✅ Implemented |
+| `src/agent/state.py` | `AgentState` TypedDict schema (incl. eval_score, eval_baseline, error, retry_count) | 2 | ✅ Implemented |
+| `src/guardrails/__init__.py` | Input/output validation, OWASP Top 10 checks | 3 | ✅ Implemented |
+| `src/tracing/__init__.py` | Langfuse/OpenTelemetry span setup | 4 | ✅ Implemented |
+| `tests/test_agent_graph.py` | Trajectory validation, tool-call correctness | 5 | ✅ Implemented |
+| `tests/test_guardrails.py` | Prompt injection, output validation tests | 5 | ✅ Implemented |
+| `tests/test_mcp_client.py` | wikiRag MCP client connection tests | 5 | ✅ Implemented |
+| `.github/workflows/ci.yml` | PR-triggered test pipeline | 5 | ✅ Implemented |
+| `README.md` | Project overview, setup, example Q&A | 6 | ✅ Implemented |
 | `ARCHITECTURE.md` | TAO cycle diagram, state schema, transport config | 6 | ✅ This file |
 
 ---
 
 ## 7. Acceptance Criteria
 
-- [ ] Agent initializes MCP client connection to wikiRag server (stdio or HTTP)
-- [ ] Agent completes TAO cycle: plans, searches, reads documents, synthesizes answer
-- [ ] Final answer includes inline citations mapped to wikiRag document chunks
-- [ ] Guardrails block prompt injection attempts and PII leaks in output
-- [ ] Trajectory validation rejects disallowed tools and circular calls
-- [ ] OpenTelemetry spans recorded for every LangGraph node
-- [ ] CI pipeline runs tests on PR; fails below threshold
-- [ ] README contains setup instructions and at least one worked example
+- [x] Agent initializes MCP client connection to wikiRag server (stdio or HTTP)
+- [x] Agent completes TAO cycle: plans, searches, reads documents, synthesizes answer
+- [x] Final answer includes inline citations mapped to wikiRag document chunks
+- [x] Guardrails block prompt injection attempts and PII leaks in output
+- [x] Trajectory validation rejects disallowed tools and circular calls
+- [x] OpenTelemetry spans recorded for every LangGraph node
+- [ ] CI pipeline runs tests on PR; fails below threshold *(configured in ci.yml; ruff/mypy deps need install in CI)*
+- [x] README contains setup instructions and at least one worked example
 
 ---
 
@@ -333,90 +348,17 @@ Phase 6 (docs + resume bullet)
 
 ---
 
-## 10. Implementation Placeholders (for later phases)
+## 10. Implementation Status
 
-The following code skeletons are reserved for future implementation. Do not fill them in now.
+All six phases are implemented. The former placeholder skeletons have been replaced with working code:
 
-### `src/agent/state.py` (Phase 2)
-```python
-# from typing import TypedDict, Optional
-# from langgraph.graph import StateGraph
-#
-# class AgentState(TypedDict):
-#     question: str
-#     thoughts: list[str]
-#     actions: list[dict]
-#     observations: list[str]
-#     citations: list[dict]
-#     final_answer: Optional[str]
-#     iteration: int
-#     is_complete: bool
-```
+| Phase | Deliverable | File | Status |
+|-------|-------------|------|--------|
+| 1 | Scaffold & MCP client | `src/agent/tools.py`, `pyproject.toml` | ✅ Implemented |
+| 2 | LangGraph TAO cycle | `src/agent/state.py`, `graph.py`, `nodes.py` | ✅ Implemented |
+| 3 | Guardrails integration | `src/guardrails/input.py`, `output.py` | ✅ Implemented |
+| 4 | Observability & tracing | `src/tracing/instrumentation.py` | ✅ Implemented |
+| 5 | Tests & CI | `tests/`, `.github/workflows/ci.yml` | ✅ Implemented |
+| 6 | Documentation | `README.md`, `ARCHITECTURE.md` | ✅ Implemented |
 
-### `src/agent/graph.py` (Phase 2)
-```python
-# from langgraph.graph import StateGraph, END
-# from .state import AgentState
-# from .nodes import think_node, act_node, observe_node, answer_node
-#
-# def build_graph() -> StateGraph:
-#     builder = StateGraph(AgentState)
-#     builder.add_node("think", think_node)
-#     builder.add_node("act", act_node)
-#     builder.add_node("observe", observe_node)
-#     builder.add_node("answer", answer_node)
-#     builder.set_entry_point("think")
-#     # TODO: add conditional edges (think → act/answer, act → observe, observe → think/answer)
-#     return builder.compile()
-```
-
-### `src/agent/nodes.py` (Phase 2)
-```python
-# TODO: think_node — LLM decides next search or to answer
-# TODO: act_node — calls wikiRag MCP tool via src/agent/tools.py
-# TODO: observe_node — parses tool result into state, checks completeness,
-#           branches on empty results or sub-baseline eval_score
-# TODO: verify_node (or inside answer_node) — verifies cited doc_ids exist
-# TODO: answer_node — synthesizes cited answer, runs output guardrails
-# TODO: verify_trajectory — tool-call correctness, limit checks, circular-call detection
-```
-
-### `src/agent/tools.py` (Phase 1)
-```python
-# TODO: FastMCP client wrapper exposing:
-#   - search_docs(query, top_k)
-#   - get_doc(doc_id)
-#   - list_collections()
-#   - retry/backoff + circuit breaker for wikiRag server downtime
-#   - MCP_TIMEOUT_S enforcement per call
-```
-
-### `src/guardrails/input.py` (Phase 3)
-```python
-# TODO: validate_input(question: str) -> bool  # prompt injection + length checks
-```
-
-### `src/guardrails/output.py` (Phase 3)
-```python
-# TODO: validate_output(answer: str) -> bool  # PII/secret leak + length checks
-```
-
-### `src/tracing/instrumentation.py` (Phase 4)
-```python
-# TODO: OpenTelemetry span decorator/wrapper per LangGraph node → Langfuse
-```
-
-### `tests/` (Phase 5) and `.github/workflows/ci.yml` (Phase 5)
-```text
-# TODO: pytest tests for trajectory validation, tool correctness, guardrails, MCP client
-# TODO: GitHub Actions workflow triggering pytest on every PR
-```
-
-### `README.md` (Phase 6)
-```text
-# TODO: project overview, setup instructions, at least one worked Q&A example
-```
-
----
-
-> End of architecture template. Implement in Phase order (1 → 6), filling in each placeholder as its phase begins.
+> End of architecture document. All phases 1–6 are complete; see `PROJECT_PLAN.md` for the full plan and `README.md` for usage instructions.

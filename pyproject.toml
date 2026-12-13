@@ -18,6 +18,8 @@ dev = [
     "pytest",             # testing
     "pytest-asyncio",     # async test support
     "pytest-cov",         # coverage reporting
+    "ruff>=0.8",          # linting and formatting
+    "mypy>=1.10",         # static type checking
 ]
 
 tracing = [
