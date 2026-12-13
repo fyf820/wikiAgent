@@ -1,5 +1,7 @@
 """Tests for the wikiRag MCP client wrapper."""
 
+import pytest
+
 from src.agent.tools import WikiRagMCPClient
 
 
@@ -10,8 +12,8 @@ def test_client_initialization():
     assert client.timeout_s == 30
 
 
-def test_client_health_check_fails_before_connection():
-    """Before connecting, is_healthy should return False (or raise)."""
+@pytest.mark.asyncio
+async def test_client_health_check_fails_before_connection():
+    """Before connecting, is_healthy should return False."""
     client = WikiRagMCPClient(transport="stdio")
-    # TODO: Uncomment once is_healthy is implemented:
-    # assert client.is_healthy() is False
+    assert await client.is_healthy() is False
