@@ -1,5 +1,9 @@
 # wikiAgent
 
+[![ci](https://github.com/fyf820/wikiAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/fyf820/wikiAgent/actions/workflows/ci.yml)
+![tests](https://img.shields.io/badge/tests-47%20passed-brightgreen)
+![python](https://img.shields.io/badge/python-3.12-blue)
+
 A LangGraph-based research agent that orchestrates the **wikiRag** MCP server
 (`search_docs`, `get_doc`, `list_collections`) through a
 **Thought → Action → Observation (TAO)** cycle to produce cited, grounded
@@ -16,6 +20,35 @@ Implemented. The TAO cycle, guardrails, tracing, and MCP client are in place and
 covered by the test suite (`pytest -q` → 47 passed). `chat_ollama.py` runs the
 full think → act → observe → verify → answer loop against a live wikiRag MCP
 server and a local Ollama model.
+
+## Why this project
+
+A retrieval layer alone does not answer questions — something has to decide
+what to search, when the evidence is good enough, and what to do when it is
+not. This project is the application layer that makes those decisions explicit:
+
+- **Grounded by construction.** The agent answers only when evidence scores
+  above a configurable baseline *and* every cited document can be verified via
+  `get_doc`. When it cannot, it returns an explicit abstention instead of
+  guessing or returning `null`.
+- **Guardrails on both sides.** Prompt-injection and length checks on input;
+  PII / secret-leak detection and OWASP LLM Top 10 checks on output.
+- **Every step observable.** Each LangGraph node emits an OpenTelemetry span
+  (exportable to Langfuse), so a reasoning trace can be replayed instead of
+  guessed at.
+- **Reuses, does not duplicate.** Retrieval stays in wikiRag and is consumed
+  over MCP, so improvements to the retrieval layer immediately benefit the agent.
+
+## Highlights
+
+| Area | What is implemented |
+|---|---|
+| Orchestration | LangGraph state machine: think → act → observe → verify → answer |
+| Tools | FastMCP client over `search_docs` / `get_doc` / `list_collections` |
+| Trust gates | Evidence-score baseline (default 0.60), citation verification, duplicate-query detection, 10-iteration cap with explicit abstention |
+| Safety | Input guardrails (prompt injection, length) and output guardrails (PII / secrets, OWASP checks) |
+| Observability | OpenTelemetry spans per node, Langfuse-compatible export |
+| Tests | 47 passing: unit, integration, guardrail, MCP client, end-to-end TAO, tracing |
 
 ## Repository Structure
 
@@ -310,7 +343,7 @@ See `docs/PROJECT_PLAN.md` for the six-phase plan:
 3. **Phase 3** — Guardrails integration
 4. **Phase 4** — Observability & tracing
 5. **Phase 5** — Tests & CI
-6. **Phase 6** — Documentation & resume bullet
+6. **Phase 6** — Documentation
 
 See `docs/ARCHITECTURE.md` for the detailed architecture and component map.
 
@@ -321,6 +354,28 @@ See `docs/ARCHITECTURE.md` for the detailed architecture and component map.
   answer synthesis).
 - wikiAgent **consumes** wikiRag's MCP server; it does not duplicate retrieval logic.
 
+## Limitations and next steps
+
+Stated plainly, because they are the parts a reviewer should check first:
+
+- **Evidence scoring is heuristic, not semantic.** `eval_score` is keyword
+  overlap with the question plus retrieved-text length. It is a transparent
+  grounding gate, not a model of answer correctness.
+- **Citation verification checks existence, not support.** `get_doc` confirms
+  that a cited document ID is real; it does not prove the document actually
+  supports the claim sentence by sentence.
+- **Local model, small context.** Default runs use `qwen2.5:7b` via Ollama, so
+  long multi-hop reasoning and large evidence sets stress the loop quickly.
+- **Coverage is bounded by the index.** The bundled index comes from the
+  `neural-bridge/rag-dataset-12000` test split; out-of-corpus questions
+  correctly return "not enough information" rather than an answer.
+- **Not deployed.** The CLI is local (two terminals, localhost MCP + Ollama).
+  There is no hosted service, auth flow beyond the optional dev token, or
+  benchmark against external datasets.
+- **Next steps:** semantic/support-level citation checking, tool-level latency
+  and token-cost metrics in the trace, a held-out evaluation set scored through
+  the live MCP path rather than mocks.
+
 ## License
 
-Private / internal use.
+MIT — see [LICENSE](LICENSE). 中文说明见 [README.zh-CN.md](README.zh-CN.md)。
