@@ -37,3 +37,7 @@ htmlcov/
 # Data / local indices
 data/
 *.jsonl
+
+# Runtime data (memo store, etc.)
+*.db
+memo.db
