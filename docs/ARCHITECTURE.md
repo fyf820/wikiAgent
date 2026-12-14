@@ -1,7 +1,7 @@
 # wikiAgent — Architecture
 
 > Reference architecture for the LangGraph-based Knowledge Base Research Agent described in `PROJECT_PLAN.md`.
-> All six phases (scaffold, TAO cycle, guardrails, observability, tests, docs) are implemented.
+> The repository's own six demo phases are implemented. pplan P6/P7/P11 are not complete; see `PROJECT_PLAN.md`.
 > The agent runs end-to-end against the wikiRag MCP server and a local Ollama model.
 
 ---
@@ -10,10 +10,10 @@
 
 **Project:** `wikiAgent`  
 **Location:** `C:\Users\fyf08\OneDrive\Desktop\CODE\wikiAgent`  
-**Status:** Implemented (all 6 phases complete)  
+**Status:** Implemented as a local demo (all 6 repo phases complete; pplan P6/P7/P11 not complete)
 **Primary language:** Python  
 **Author:** Yifei Feng  
-**Date:** 2026-12-08 (last updated 2026-12-13)
+**Date:** 2026-12-08 (last updated 2026-12-14)
 
 ### Goal
 
@@ -71,7 +71,7 @@ Build a LangGraph-based research agent that orchestrates the `wikiRag` MCP serve
 |-------|-------------|----------------|----------------|
 | **Think** | LLM reads state (question + previous observations), decides what to search for next or whether to answer | `think_node` | `src/agent/nodes.py` — `think_node` (LLM via Ollama/OpenAI/Anthropic, or rule-based fallback via `USE_LLM`) |
 | **Act** | Calls wikiRag MCP tool (`search_docs`, `get_doc`, `list_collections`) | `act_node` | `src/agent/nodes.py` — `act_node` (FastMCP client with retry/backoff + circuit breaker) |
-| **Observe** | Parses tool result into citations, computes eval score, branches: below baseline → re-formulate (Think); no citations → re-formulate; sufficient → Verify | `observe_node` | `src/agent/nodes.py` — `observe_node` (real doc_id citation parsing + heuristic eval scoring) |
+| **Observe** | Parses tool result into citations, computes eval score, branches: below baseline → re-formulate (Think); no citations → re-formulate; sufficient → Verify | `observe_node` | `src/agent/nodes.py` → `observe_node` (placeholder `doc_{n}` IDs + heuristic eval scoring; real doc-ID parsing exists only in `chat_ollama.py`) |
 | **Verify** | Confirms cited `doc_id`s exist via `get_doc` before final answer | `verify_node` | `src/agent/nodes.py` — `verify_node` (MCP `isError` treated as failure; unverified citations dropped) |
 | **Answer** | Generates final cited response, runs output guardrails | `answer_node` | `src/agent/nodes.py` — `answer_node` (LLM or rule-based synthesis + output guardrails) |
 
@@ -123,8 +123,8 @@ class AgentState(TypedDict):
 ### Component boundaries
 
 - **Agent does not duplicate retrieval logic.** It consumes wikiRag's MCP server only.
-- **Guardrails are applied on every turn** — input validation before the Think node, output validation before the final answer.
-- **Observability wraps every node** — each LangGraph node emits an OpenTelemetry span linked to Langfuse.
+- **Guardrails exist on both sides in `src/agent/nodes.py`**; the separate live CLI path validates input but does not call output validation.
+- **Observability wraps each LangGraph node in `src/agent/nodes.py`**; the live CLI path is not traced. OTLP/Langfuse export is configurable, but no export evidence is committed in this repo.
 
 ### Resilience & failure handling (design notes)
 
@@ -319,10 +319,10 @@ Phase 6 (docs + resume bullet)
 - [x] Agent initializes MCP client connection to wikiRag server (stdio or HTTP)
 - [x] Agent completes TAO cycle: plans, searches, reads documents, synthesizes answer
 - [x] Final answer includes inline citations mapped to wikiRag document chunks
-- [x] Guardrails block prompt injection attempts and PII leaks in output
+- [~] Regex guardrails exist and are unit-tested; live CLI does not call output guardrails
 - [x] Trajectory validation rejects disallowed tools and circular calls
-- [x] OpenTelemetry spans recorded for every LangGraph node
-- [ ] CI pipeline runs tests on PR; fails below threshold *(configured in ci.yml; ruff/mypy deps need install in CI)*
+- [~] Spans recorded for `src/agent/nodes.py` nodes only; live CLI path not traced
+- [x] CI pipeline runs ruff, mypy, pytest, and coverage on PR/push (`ci.yml`)
 - [x] README contains setup instructions and at least one worked example
 
 ---
@@ -338,7 +338,7 @@ Phase 6 (docs + resume bullet)
 
 ## 9. Later Work (Deferred)
 
-- Long-term memory (Mem0 + pgvector) for multi-turn conversations — V3 P6
+- Full long-term memory lifecycle for multi-turn conversations → V3 P6. Current `src/agent/memory/sqlite_store.py` is a semantic Q&A cache with `lookup/store/count` only.
 - GraphRAG hybrid retrieval — V3 P8
 - TypeScript frontend (Next.js + Vercel AI SDK) — V3 P9
 - K8s + Helm deployment — V3 P10
@@ -350,7 +350,7 @@ Phase 6 (docs + resume bullet)
 
 ## 10. Implementation Status
 
-All six phases are implemented. The former placeholder skeletons have been replaced with working code:
+The repository demo phases are implemented. This does not mean pplan P6/P7/P11 are complete.
 
 | Phase | Deliverable | File | Status |
 |-------|-------------|------|--------|
@@ -361,4 +361,4 @@ All six phases are implemented. The former placeholder skeletons have been repla
 | 5 | Tests & CI | `tests/`, `.github/workflows/ci.yml` | ✅ Implemented |
 | 6 | Documentation | `README.md`, `ARCHITECTURE.md` | ✅ Implemented |
 
-> End of architecture document. All phases 1–6 are complete; see `PROJECT_PLAN.md` for the full plan and `README.md` for usage instructions.
+> End of architecture document. All repository demo phases 1-6 are complete; pplan P6/P7/P11 remain partial or not started. See `PROJECT_PLAN.md` and the repository README for current status.

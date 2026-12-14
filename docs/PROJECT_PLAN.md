@@ -1,10 +1,10 @@
 # Knowledge Base Research Agent — Project Plan
-
+# Knowledge Base Research Agent — Project Plan
 **Project:** `wikiAgent`  
 **Location:** `C:\Users\fyf08\OneDrive\Desktop\CODE\wikiAgent`  
-**Status:** Implemented  
+**Status:** Implemented as a local LangGraph demo; portfolio P6/P7/P11 not complete
 **Author:** Yifei Feng  
-**Date:** 2026-12-08 (last updated 2026-12-13)
+**Date:** 2026-12-08 (last updated 2026-12-14)
 
 ---
 
@@ -12,7 +12,7 @@
 
 Build a LangGraph-based research agent that orchestrates the `wikiRag` MCP server (`search_docs`, `get_doc`, `list_collections`) through a Thought → Action → Observation (TAO) cycle to produce cited, grounded answers to complex research questions. The agent wraps your existing `wikiRag` MCP server as its knowledge base, applying guardrails (prompt injection detection, OWASP LLM Top 10) and full observability (OpenTelemetry + Langfuse) across every reasoning step.
 
-This project fills the **Agent/Agentic** Core skill gap (96% JD demand in V4.1) and LangGraph (24%), while reusing `wikiRag` infrastructure. Together with `wikiRag`, it forms Repo #2 of V4.1's recommended 4-repo portfolio.
+This project fills part of the **Agent/Agentic** Core skill gap (96% JD demand in V4.1) and LangGraph (24%), while reusing `wikiRag` infrastructure. Together with `wikiRag`, it forms Repo #2 of V4.1's recommended 4-repo portfolio. It does not yet satisfy the pplan P7 trajectory-eval/red-team acceptance criteria or the pplan P6 long-term-memory criteria.
 
 ---
 
@@ -82,12 +82,12 @@ class AgentState(TypedDict):
 
 ## Implementation Phases
 
-The project builds in **six sequential phases**, each depending on the previous one. All phases are **complete**.
+The project's own six phases are implemented as a local demo. These phases are not the same as pplan P1-P11; pplan P6/P7/P11 remain partial or not started.
 
 1. **Phase 1 — Scaffold & MCP Client (Complete):** Repository structure, `pyproject.toml`, `.env.example`, and the `WikiRagMCPClient` FastMCP client wrapper with retry/backoff + circuit breaker connecting to wikiRag over stdio or Streamable HTTP.
 2. **Phase 2 — LangGraph TAO Cycle (Complete):** Core agent loop in `src/agent/graph.py` and `src/agent/nodes.py`: Think (decide search or answer), Act (call wikiRag MCP tools), Observe (parse citations + eval scoring), Verify (confirm doc_ids via `get_doc`), Answer (synthesize cited response).
-3. **Phase 3 — Guardrails Integration (Complete):** `src/guardrails/input.py` (prompt injection, config leak, length checks) applied before Think; `src/guardrails/output.py` (PII/secret leak, OWASP Top 10, length checks) applied before Answer.
-4. **Phase 4 — Observability & Tracing (Complete):** `src/tracing/instrumentation.py` with `@trace_node` decorator emitting OpenTelemetry spans per LangGraph node, exportable to Langfuse via OTLP.
+3. **Phase 3 — Guardrails Integration (Partial):** `src/guardrails/input.py` and `output.py` exist with regex checks, but the live `chat_ollama.py` answer path does not call `validate_output()`.
+4. **Phase 4 — Observability & Tracing (Partial):** `src/tracing/instrumentation.py` emits OTLP spans for `src/agent/nodes.py` LangGraph nodes. The live `chat_ollama.py` CLI is not traced, and no Langfuse export evidence is committed.
 5. **Phase 5 — Tests & CI (Complete):** `tests/` with 47 passing tests covering trajectory, guardrails, MCP client, tracing, and e2e TAO cycle; `.github/workflows/ci.yml` configured for PR-triggered runs.
 6. **Phase 6 — Documentation & Resume Bullet (Complete):** `README.md` with full setup guide, worked examples, config reference, and troubleshooting; `ARCHITECTURE.md` with reference architecture; resume bullet in Phase 7 below.
 
@@ -163,17 +163,17 @@ Reuses (conceptually, not as code dependency):
 - [x] Agent initializes MCP client connection to wikiRag server (stdio or HTTP)
 - [x] Agent completes TAO cycle: plans, searches, reads documents, synthesizes answer
 - [x] Final answer includes inline citations mapped to wikiRag document chunks
-- [x] Guardrails block prompt injection attempts and PII leaks in output
+- [~] Regex guardrails exist and are unit-tested; live CLI does not call output guardrails
 - [x] Trajectory validation rejects disallowed tools and circular calls
-- [x] OpenTelemetry spans recorded for every LangGraph node
-- [ ] CI pipeline runs tests on PR; fails below threshold *(configured in ci.yml; ruff/mypy deps need install in CI)*
+- [~] Spans recorded for `src/agent/nodes.py` nodes only; live CLI path not traced
+- [x] CI pipeline runs ruff, mypy, pytest, and coverage on PR/push (`ci.yml`)
 - [x] README contains setup instructions and at least one worked example
 
 ---
 
 ## Resume Bullet (V4.1 Aligned)
 
-> "Built a LangGraph-based Knowledge Base Research Agent with Thought→Action→Observation cycle, MCP tool integration (search_docs, get_doc, list_collections), CI-gated guardrails (prompt injection detection, OWASP Top 10), and full OpenTelemetry/Langfuse observability; orchestrated multi-step search-read-cite pipelines with trajectory validation and tool-correctness assertions."
+> "Built a LangGraph-based research agent with a Thought→Action→Observation cycle over wikiRag's MCP tools (search_docs, get_doc, list_collections); added regex prompt-injection/OWASP guardrails, heuristic evidence gating, per-node OpenTelemetry spans on the LangGraph path, and 47 passing tests with CI. Current limitations: no executed red-team suite, no trajectory-eval artifact, and no full long-term memory lifecycle."
 
 ---
 
@@ -204,7 +204,7 @@ Reuses (conceptually, not as code dependency):
 
 ## Later Work (Deferred)
 
-- Long-term memory (Mem0 + pgvector) for multi-turn conversations — V3 P6
+- Full long-term memory lifecycle for multi-turn conversations → V3 P6. Current `src/agent/memory/sqlite_store.py` is a semantic Q&A cache with `lookup/store/count` only; no update/delete/PII/compression/comparison.
 - GraphRAG hybrid retrieval — V3 P8
 - TypeScript frontend (Next.js + Vercel AI SDK) — V3 P9
 - K8s + Helm deployment — V3 P10

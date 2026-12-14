@@ -16,10 +16,13 @@ answers to research questions.
 
 ## Project Status
 
-Implemented. The TAO cycle, guardrails, tracing, and MCP client are in place and
-covered by the test suite (`pytest -q` → 47 passed). `chat_ollama.py` runs the
-full think → act → observe → verify → answer loop against a live wikiRag MCP
-server and a local Ollama model.
+Implemented as a local research-agent demo. The LangGraph path (`chat.py` and
+`src/agent/`) has the TAO cycle, regex guardrails, per-node OTel spans, 47 passing
+unit/mock tests, and CI. The live CLI (`chat_ollama.py`) uses a separate
+hand-written JSON-RPC/MCP loop against a live wikiRag server and Ollama; that CLI
+path does not emit OTel spans or call output guardrails. Long-term memory,
+trajectory-eval artifacts, promptfoo/garak red teaming, and external evaluation
+are not implemented.
 
 ## Why this project
 
@@ -33,9 +36,9 @@ not. This project is the application layer that makes those decisions explicit:
   guessing or returning `null`.
 - **Guardrails on both sides.** Prompt-injection and length checks on input;
   PII / secret-leak detection and OWASP LLM Top 10 checks on output.
-- **Every step observable.** Each LangGraph node emits an OpenTelemetry span
-  (exportable to Langfuse), so a reasoning trace can be replayed instead of
-  guessed at.
+- **Most library-path steps are observable.** Each LangGraph node in `src/agent/nodes.py`
+  emits an OpenTelemetry span (exportable via OTLP/Langfuse). The separate live CLI
+  in `chat_ollama.py` is not instrumented.
 - **Reuses, does not duplicate.** Retrieval stays in wikiRag and is consumed
   over MCP, so improvements to the retrieval layer immediately benefit the agent.
 
@@ -47,7 +50,7 @@ not. This project is the application layer that makes those decisions explicit:
 | Tools | FastMCP client over `search_docs` / `get_doc` / `list_collections` |
 | Trust gates | Evidence-score baseline (default 0.60), citation verification, duplicate-query detection, 10-iteration cap with explicit abstention |
 | Safety | Input guardrails (prompt injection, length) and output guardrails (PII / secrets, OWASP checks) |
-| Observability | OpenTelemetry spans per node, Langfuse-compatible export |
+| Observability | OpenTelemetry spans per LangGraph node, OTLP/Langfuse-compatible export; live CLI path not traced |
 | Tests | 47 passing: unit, integration, guardrail, MCP client, end-to-end TAO, tracing |
 
 ## Repository Structure
@@ -67,7 +70,8 @@ wikiAgent/
 │   │   ├── state.py        # AgentState TypedDict schema
 │   │   ├── graph.py        # LangGraph state machine (TAO cycle)
 │   │   ├── nodes.py        # think / act / observe / verify / answer nodes
-│   │   └── tools.py        # FastMCP client wrapper for wikiRag
+│   │   ├── tools.py        # FastMCP client wrapper for wikiRag
+│   │   └── memory/         # SQLite semantic Q&A cache (lookup/store/count only)
 │   ├── guardrails/
 │   │   ├── input.py        # Prompt injection + length checks
 │   │   └── output.py       # PII/secret leak + OWASP checks
@@ -374,7 +378,13 @@ Stated plainly, because they are the parts a reviewer should check first:
   benchmark against external datasets.
 - **Next steps:** semantic/support-level citation checking, tool-level latency
   and token-cost metrics in the trace, a held-out evaluation set scored through
-  the live MCP path rather than mocks.
+  the live MCP path rather than mocks, unified CLI path, trajectory export and
+  scoring, promptfoo/garak red-team runs, and a real long-term memory lifecycle
+  (update/delete/supersede/PII filtering/compression) with controlled comparisons.
+- **Current memory scope:** `src/agent/memory/sqlite_store.py` is a semantic
+  Q&A cache with `lookup/store/count` only. It has no update/delete/supersede,
+  PII filtering, summary compression, multi-turn history, regression cases, or
+  comparison experiment; it is not a full long-term memory subsystem.
 
 ## License
 

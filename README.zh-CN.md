@@ -15,9 +15,11 @@
 
 ## 项目状态
 
-已实现。TAO 循环、护栏、追踪与 MCP 客户端均已就位，并有测试套件覆盖
-（`pytest -q` → 47 passed）。`chat_ollama.py` 可以对接真实的 wikiRag MCP Server
-与本地 Ollama 模型，跑完整的 思考 → 行动 → 观察 → 验证 → 回答 循环。
+已作为本地研究 agent demo 实现。`chat.py` 与 `src/agent/` 的 LangGraph 路径包含
+TAO 循环、regex guardrails、逐节点 OTel span、47 个通过的单元/mock 测试和 CI。
+活的 CLI（`chat_ollama.py`）使用另一套手写 JSON-RPC/MCP 循环连接 wikiRag 和 Ollama；
+该 CLI 路径不发出 OTel span，也不调用输出 guardrails。长期记忆、轨迹评测产物、
+promptfoo/garak 红队和外部评测尚未实现。
 
 ## 为什么做这个项目
 
